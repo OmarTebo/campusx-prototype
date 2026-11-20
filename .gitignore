@@ -1,0 +1,55 @@
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.env
+.venv/
+
+# PlatformIO / ESP-IDF build artifacts
+.pio/
+.build/
+*.bin
+*.elf
+*.hex
+*.o
+*.d
+*.dblite
+*.map
+integrity.dat
+project.checksum
+
+# CampusX runtime state
+.run/
+logs/
+*.pid
+*.out.log
+*.err.log
+
+# SQL / database
+*.db
+*.sql.db
+mssql-data/
+
+# Secrets
+wifi_secrets.h
+wifi_secrets.example.h
+.env*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

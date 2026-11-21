@@ -1,0 +1,130 @@
+version: "3.8"
+
+services:
+  # ------------------------------------------------------------------
+  # Mosquitto MQTT broker — backbone for firmware <-> backend traffic.
+  # ------------------------------------------------------------------
+  mqtt:
+    image: eclipse-mosquitto:2
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # SQL Server — single source of truth for CampusX.
+  # Init scripts mount at /docker-entrypoint-initdb.d and run on first boot.
+  # ------------------------------------------------------------------
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    ports:
+      - "1433:1433"
+    environment:
+      ACCEPT_EULA: "Y"
+      SA_PASSWORD: "${SA_PASSWORD}"
+    volumes:
+      - ./sqlserver-init:/docker-entrypoint-initdb.d:ro
+      - mssql-data:/var/opt/mssql
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # CampusX Backend v2 — Node.js/Express HTTP API + MQTT subscriber.
+  # Compose overrides .env: HOST=0.0.0.0, SQL_SERVER=sqlserver, etc.
+  # ------------------------------------------------------------------
+  backend:
+    build:
+      context: ./CampusX_Backend_v2
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=3000
+      - NODE_ENV=production
+      - STRICT_HEALTH=false
+      - SQL_SERVER=sqlserver
+      - SQL_DATABASE=CampusX
+      - SQL_DRIVER=tedious
+      - SQL_TRUSTED_CONNECTION=false
+      - SQL_TRUST_SERVER_CERTIFICATE=true
+      - SQL_ENCRYPT=true
+      - SQL_USERNAME=sa
+      - SQL_PASSWORD=${SA_PASSWORD}
+      - MQTT_URL=mqtt://mqtt:1883
+      - MQTT_USERNAME=
+      - MQTT_PASSWORD=
+      - CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://frontend:80
+      - API_KEY=${API_KEY:-}
+      - DASHBOARD_REGISTRATION_ENABLED=true
+      - CV_WEB_HOST=cv-headcounter
+      - CV_WEB_PORT=5000
+    depends_on:
+      - mqtt
+      - sqlserver
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # CV Headcounter — Flask + YOLOv8n. Reads frames (webcam or ESP-CAM URL),
+  # runs person tracking, exposes /json (shape: {raw, infer_ms, ts}).
+  # ------------------------------------------------------------------
+  cv-headcounter:
+    build:
+      context: ./headcount
+      dockerfile: Dockerfile
+    ports:
+      - "5000:5000"
+    environment:
+      - CV_SOURCE=http://espcam:80/jpg
+      - CV_WEB_HOST=0.0.0.0
+      - CV_WEB_PORT=5000
+    # Uncomment to use the host webcam instead of ESP-CAM:
+    # devices:
+    #   - "/dev/video0:/dev/video0"
+    # privileged: true
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # MQTT Bridge — reads /json from cv-headcounter, publishes people_count
+  # telemetry to MQTT topic smart-campus/telemetry.
+  # ------------------------------------------------------------------
+  mqtt-bridge:
+    build:
+      context: ./CampusX_Backend_v2/computer-vision
+      dockerfile: Dockerfile
+    environment:
+      - DEVICE_ID=people-counter-lab-01
+      - MQTT_HOST=mqtt
+      - MQTT_PORT=1883
+      - MQTT_TOPIC=smart-campus/telemetry
+      - MQTT_USERNAME=
+      - MQTT_PASSWORD=
+      - MQTT_KEEPALIVE=30
+      - MQTT_QOS=1
+      - CV_JSON_URL=http://cv-headcounter:5000/json
+      - CV_HTTP_TIMEOUT_SECONDS=3
+      - PUBLISH_INTERVAL_SECONDS=2
+      - LOG_LEVEL=INFO
+    depends_on:
+      - mqtt
+      - cv-headcounter
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # Frontend — static dashboard served by nginx, reverse-proxies /api
+  # to the backend so relative '/api/v1' calls stay same-origin.
+  # ------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  mssql-data:

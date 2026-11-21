@@ -2,28 +2,96 @@
 // Target: Hiwonder ESP32-S3 CAM (carrier v1.0, CH340 USB-C) + GC2145 TY-G2145-21MM (no HW JPEG).
 // Pins: CAMERA_MODEL_HIWONDER_S3 (== ESP32S3_EYE, from Hiwonder FaceDetection source).
 // Flow: sensor RGB565 in DRAM -> frame2jpg_cb() chunks -> HTTP.
-// Endpoints: GET / (status), GET /jpg (single JPEG), GET /stream (MJPEG), GET /health (JSON)
-// See head_counter/docs/03-api-reference.md + 04-deep-dive.md for contract.
+// Endpoints:
+//   GET /          — status page + inline photo
+//   GET /jpg       — single JPEG from 4Hz buffer (PC polls this @1Hz-4Hz)
+//   GET /stream    — MJPEG browser debug (~5FPS, 5min auto-break)
+//   GET /tune      — live sensor tune: ?b=..&c=..&s=..&ae=..&agc=..&wb=..&vf=..&hm=
+//   GET /health    — JSON: ip, rssi, uptime_s, free_heap, psram, wifi mode
+//   GET /wifi-config — captive portal WiFi config form (GET)
+//   POST /wifi-config — save SSID+Pass to NVS, restart (POST)
+//   POST /wifi-reset   — clear NVS credentials, restart into AP-only mode
+// WiFi: WIFI_AP_STA (AP always on at 192.168.4.1 + STA to saved credentials).
+// Credentials stored in NVS namespace "wifi_config" (keys: ssid, pass).
+// Frame buffer: 4Hz background capture into static JPEG scratch; /jpg serves buffer instantly.
 
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
+#include <DNSServer.h>
+#include <Preferences.h>
 #include "esp_camera.h"
 #include "camera_pins.h"
-#include "wifi_secrets.h"
 
 static WebServer server(80);
+static DNSServer dnsServer;
+static Preferences prefs;
 
-// Bounds for MJPEG multipart stream. Must match docs/03-api-reference.md.
-static const char* STREAM_BOUNDARY = "frame";
-static const char* STREAM_MIMETYPE = "multipart/x-mixed-replace;boundary=frame";
+// ------------------------------------------------------------------
+// Access Point (always on) — used for initial config and re-config.
+// ------------------------------------------------------------------
+static const char* AP_SSID_PREFIX = "ESP_CAM_";
+static const char* AP_PASSWORD = "esp12345";
+static IPAddress AP_IP(192, 168, 4, 1);
+static IPAddress AP_GW(192, 168, 4, 1);
+static IPAddress AP_SN(255, 255, 255, 0);
+static const char* DNS_CAPTIVE_REDIRECT = "192.168.4.1";
 
-// Soft-JPEG quality (0-100, higher=better=bigger). 60 ~= 20-35KB @240x240, fits DRAM heap.
-static const uint8_t JPG_QUALITY = 60;
-// 240x240 RGB565 = 115200B fb (Hiwonder's own example size). QVGA 153600B starves
-// DRAM heap (no PSRAM) -> frame2jpg malloc fails -> 14B "capture failed".
+// ------------------------------------------------------------------
+// NVS (Preferences) keys for WiFi credentials.
+// ------------------------------------------------------------------
+static const char* NVS_NAMESPACE = "wifi_config";
+static const char* NVS_KEY_SSID = "ssid";
+static const char* NVS_KEY_PASS = "pass";
+
+// ------------------------------------------------------------------
+// Frame buffer for 4Hz streaming.
+// ------------------------------------------------------------------
+static const uint8_t JPG_QUALITY = 60;   // 60 ~= 20-35KB @240x240, fits DRAM heap
 static framesize_t BOOT_FRAMESIZE = FRAMESIZE_240X240;
+#define JPG_BUF_SIZE (64 * 1024)
+static uint8_t* s_jpg_buf = nullptr;
+static size_t s_jpg_len = 0;
+static volatile bool s_jpg_ready = false;
+static unsigned long s_last_capture = 0;
+static const unsigned long CAPTURE_INTERVAL_MS = 250; // 4 Hz
+
+// ------------------------------------------------------------------
+// Camera + JPEG helpers.
+// ------------------------------------------------------------------
+
+static size_t jpg_chunk_cb(void* /*arg*/, size_t index, const void* data, size_t len) {
+  if (!s_jpg_buf || index + len > JPG_BUF_SIZE) return 0;
+  memcpy(s_jpg_buf + index, data, len);
+  s_jpg_len = index + len;
+  return len;
+}
+
+static bool captureJpegToBuffer() {
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) {
+    Serial.println("[eye] fb_get NULL");
+    return false;
+  }
+  s_jpg_len = 0;
+  bool ok = frame2jpg_cb(fb, JPG_QUALITY, jpg_chunk_cb, nullptr);
+  esp_camera_fb_return(fb);
+  s_jpg_ready = ok && s_jpg_len > 0;
+  if (!s_jpg_ready) {
+    Serial.printf("[eye] frame2jpg_cb fail fb=%dx%d fmt=%d heap=%u\n",
+                  fb->width, fb->height, fb->format, (unsigned)ESP.getFreeHeap());
+  }
+  return s_jpg_ready;
+}
+
+static void backgroundCapture() {
+  unsigned long now = millis();
+  if (now - s_last_capture >= CAPTURE_INTERVAL_MS) {
+    s_last_capture = now;
+    captureJpegToBuffer();
+  }
+}
 
 static bool initCamera() {
   camera_config_t config;
@@ -50,9 +118,7 @@ static bool initCamera() {
   config.pixel_format = PIXFORMAT_RGB565;
   config.frame_size = BOOT_FRAMESIZE;
   config.jpeg_quality = 12;  // unused for RGB565, kept for API compat
-  config.fb_count = 1;       // 1 is enough for 1Hz polling, saves RAM
-  // NOTE 2026-10-16: module PSRAM fails ID probe (quad+octal) -> DRAM framebuffers.
-  // QVGA RGB565 = 153600B fits 320KB DRAM (Arduino ~59KB). VGA (614KB) does NOT - keep QVGA.
+  config.fb_count = 1;       // 1 is enough; saves DRAM
   config.fb_location = CAMERA_FB_IN_DRAM;
   config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
 
@@ -64,9 +130,6 @@ static bool initCamera() {
   sensor_t* s = esp_camera_sensor_get();
   if (s) {
     Serial.printf("[eye] sensor PID=0x%04x (expect 0x2145 GC2145)\n", s->id.PID);
-    // Baked 2026-10-17 live-tune (room 240x240, warm indoor light):
-    // saturation -1 kills GC2145 green cast, ae_level +1 lifts shadows.
-    // (Orbit: /tune?s=-1&ae=1 beat s=-2/ae=2 and b=1/s=-1/ae=1 side-by-side.)
     s->set_brightness(s, 0);
     s->set_contrast(s, 0);
     s->set_saturation(s, -1);
@@ -76,99 +139,121 @@ static bool initCamera() {
     s->set_ae_level(s, 1);
     s->set_aec_value(s, 300);
   }
-  Serial.println("[eye] camera init OK (RGB565, soft-JPEG on serve)");
+  Serial.println("[eye] camera init OK (RGB565, soft-JPEG, 4Hz buffer)");
   return true;
 }
 
-static bool connectWiFi() {
-  WiFi.setHostname(WIFI_HOSTNAME);
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // hotspot streaming needs no modem-sleep
-  if (strlen(WIFI_STATIC_IP) > 0) {
-    IPAddress ip; ip.fromString(WIFI_STATIC_IP);
-    IPAddress gw(ip[0], ip[1], ip[2], 1);
-    IPAddress sn(255, 255, 255, 0);
-    WiFi.config(ip, gw, sn);
-  }
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  Serial.printf("[eye] WiFi connecting to %s", WIFI_SSID);
+// ------------------------------------------------------------------
+// NVS WiFi credential helpers.
+// ------------------------------------------------------------------
+
+static bool readWifiCredentials(String& ssid, String& pass) {
+  if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+  ssid = prefs.getString(NVS_KEY_SSID, "");
+  pass = prefs.getString(NVS_KEY_PASS, "");
+  prefs.end();
+  return (ssid.length() > 0);
+}
+
+static bool writeWifiCredentials(const String& ssid, const String& pass) {
+  if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+  prefs.putString(NVS_KEY_SSID, ssid);
+  prefs.putString(NVS_KEY_PASS, pass);
+  prefs.end();
+  return true;
+}
+
+static bool clearWifiCredentials() {
+  if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+  prefs.remove(NVS_KEY_SSID);
+  prefs.remove(NVS_KEY_PASS);
+  prefs.end();
+  return true;
+}
+
+// ------------------------------------------------------------------
+// WiFi setup: AP always on + STA to saved credentials.
+// ------------------------------------------------------------------
+
+static String buildApSsid() {
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%s%02X%02X", AP_SSID_PREFIX, mac[4], mac[5]);
+  return String(buf);
+}
+
+static void startAp() {
+  String apSsid = buildApSsid();
+  WiFi.softAPConfig(AP_IP, AP_GW, AP_SN);
+  WiFi.softAP(apSsid.c_str(), AP_PASSWORD);
+  Serial.printf("[eye] AP started: ssid=%s ip=%s\n", apSsid.c_str(), WiFi.softAPIP().toString().c_str());
+}
+
+static void startSta(const String& ssid, const String& pass) {
+  WiFi.setHostname("esp-counter");
+  WiFi.setSleep(false);
+  WiFi.begin(ssid.c_str(), pass.c_str());
+  Serial.printf("[eye] STA connecting to %s...", ssid.c_str());
   uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < WIFI_TIMEOUT_MS) {
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
     delay(500);
     Serial.print(".");
   }
   Serial.println();
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[eye] WiFi FAILED (check SSID/pass/2.4GHz)");
-    return false;
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("[eye] STA OK ip=%s rssi=%d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    if (MDNS.begin("esp-counter")) Serial.printf("[eye] mDNS http://esp-counter.local\n");
+  } else {
+    Serial.println("[eye] STA FAILED (will retry in loop)");
   }
-  Serial.printf("[eye] WiFi OK ip=%s rssi=%d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-  if (MDNS.begin(WIFI_HOSTNAME)) Serial.printf("[eye] mDNS http://%s.local\n", WIFI_HOSTNAME);
-  return true;
 }
 
-// Capture one frame, soft-encode to STATIC JPEG scratch via frame2jpg_cb().
-// Returns false on capture/encode failure. Output lives in s_jpg_buf/s_jpg_len
-// (single-threaded WebServer: safe, no free needed).
-// Static JPEG scratch: to_jpg() mallocs one big block (~57KB @240x240) which fails on
-// fragmented DRAM heap (no PSRAM). frame2jpg_cb() uses small internal blocks and
-// streams chunks into this preallocated buffer (grabbed at boot when heap is whole).
-#define JPG_BUF_SIZE (64 * 1024)
-static uint8_t* s_jpg_buf = nullptr;
-static size_t s_jpg_len = 0;
-static size_t jpg_chunk_cb(void* /*arg*/, size_t index, const void* data, size_t len) {
-  if (!s_jpg_buf || index + len > JPG_BUF_SIZE) return 0;
-  memcpy(s_jpg_buf + index, data, len);
-  s_jpg_len = index + len;
-  return len;
-}
-
-static bool captureJpeg(const uint8_t** outJpg, size_t* outLen) {
-  camera_fb_t* fb = esp_camera_fb_get();
-  if (!fb) { Serial.println("[eye] fb_get NULL"); return false; }
-  s_jpg_len = 0;
-  bool ok = frame2jpg_cb(fb, JPG_QUALITY, jpg_chunk_cb, nullptr);
-  if (!ok || s_jpg_len == 0)
-    Serial.printf("[eye] frame2jpg_cb fail fb=%dx%d fmt=%d heap=%u\n",
-                  fb->width, fb->height, fb->format, (unsigned)ESP.getFreeHeap());
-  esp_camera_fb_return(fb);
-  *outJpg = s_jpg_buf;
-  *outLen = s_jpg_len;
-  return ok && s_jpg_len > 0;
-}
+// ------------------------------------------------------------------
+// HTTP handlers.
+// ------------------------------------------------------------------
 
 static void handleRoot() {
-  char html[768];
+  String apSsid = buildApSsid();
+  String staIp = WiFi.localIP().toString();
+  bool staConnected = (WiFi.status() == WL_CONNECTED);
+  char html[1024];
   snprintf(html, sizeof(html),
-    "<html><head><title>esp-counter Eye</title></head><body>"
+    "<html><head><title>esp-counter Eye</title><meta name='viewport' content='width=device-width,initial-scale=1'></head><body>"
     "<h1>esp-counter Eye (Hiwonder ESP32-S3 + GC2145)</h1>"
-    "<p>ip=%s rssi=%d uptime=%lus free=%u</p>"
-    "<ul><li><a href='/jpg'>/jpg</a> single JPEG (PC polls this)</li>"
-    "<li><a href='/stream'>/stream</a> MJPEG debug in browser</li>"
-    "<li><a href='/tune'>/tune</a> live sensor tune (see source for params)</li>"
-    "<li><a href='/health'>/health</a> JSON</li></ul>"
+    "<p>AP: %s | AP IP: 192.168.4.1 | STA: %s %s</p>"
+    "<p>uptime=%lus free=%u</p>"
+    "<ul>"
+    "<li><a href='/jpg'>/jpg</a> single JPEG from 4Hz buffer</li>"
+    "<li><a href='/stream'>/stream</a> MJPEG debug (~5FPS)</li>"
+    "<li><a href='/tune'>/tune</a> live sensor tune</li>"
+    "<li><a href='/health'>/health</a> JSON status</li>"
+    "<li><a href='/wifi-config'>/wifi-config</a> configure WiFi</li>"
+    "</ul>"
     "<img src='/jpg' width='320'/>"
     "</body></html>",
-    WiFi.localIP().toString().c_str(), WiFi.RSSI(),
-    (unsigned long)(millis() / 1000), (unsigned)ESP.getFreeHeap());
+    apSsid.c_str(),
+    staIp.c_str(),
+    staConnected ? "(connected)" : "(not connected)",
+    (unsigned long)(millis() / 1000),
+    (unsigned)ESP.getFreeHeap());
   server.send(200, "text/html", html);
 }
 
 static void handleJpg() {
-  // Optional ?flash=1 blips white LED for dark test (classic boards only; S3 carrier has none).
-  bool flash = server.hasArg("flash") && server.arg("flash") == "1" && LED_GPIO_NUM >= 0;
-  if (flash) { digitalWrite(LED_GPIO_NUM, HIGH); delay(80); }
-  const uint8_t* jpg = nullptr; size_t len = 0;
-  bool ok = captureJpeg(&jpg, &len);
-  if (flash) digitalWrite(LED_GPIO_NUM, LOW);
-  if (!ok) { server.send(503, "text/plain", "capture failed"); return; }
+  // Serve the buffered 4Hz JPEG instantly (no on-demand capture delay).
+  if (!s_jpg_ready || s_jpg_len == 0) {
+    // Fallback: capture once if buffer not ready yet.
+    captureJpegToBuffer();
+    if (!s_jpg_ready) {
+      server.send(503, "text/plain", "capture failed");
+      return;
+    }
+  }
   server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send_P(200, "image/jpeg", (const char*)jpg, len);
+  server.send_P(200, "image/jpeg", (const char*)s_jpg_buf, s_jpg_len);
 }
 
-// Live sensor tune (no reflash): /tune?b=-1&c=1&s=0&ae=1&agc=4&wb=1&vf=0&hm=0
-// b/c/s: -2..2 brightness/contrast/saturation | ae: -2..2 exposure level
-// agc: 0..6 gain ceiling (2x..128x) | wb/vf/hm: 0/1 awb/vflip/hmirror | aecv: manual exposure (with exposure_ctrl on, biases auto)
 static void handleTune() {
   sensor_t* s = esp_camera_sensor_get();
   if (!s) { server.send(503, "text/plain", "no sensor"); return; }
@@ -181,43 +266,123 @@ static void handleTune() {
   if (server.hasArg("wb")) s->set_awb_gain(s, constrain(server.arg("wb").toInt(), 0, 1));
   if (server.hasArg("vf")) s->set_vflip(s, constrain(server.arg("vf").toInt(), 0, 1));
   if (server.hasArg("hm")) s->set_hmirror(s, constrain(server.arg("hm").toInt(), 0, 1));
-  char js[256];
-  snprintf(js, sizeof(js),
-    "{\"ok\":true,\"hint\":\"GET /jpg to see effect, bake winners into initCamera()\"}");
-  server.send(200, "application/json", js);
+  server.send(200, "application/json", "{\"ok\":true,\"hint\":\"GET /jpg to see effect\"}");
 }
 
 static void handleHealth() {
-  char js[256];
+  String apSsid = buildApSsid();
+  bool staConnected = (WiFi.status() == WL_CONNECTED);
+  char js[384];
   snprintf(js, sizeof(js),
-    "{\"ok\":true,\"hostname\":\"%s\",\"ip\":\"%s\",\"rssi\":%d,\"uptime_s\":%lu,\"free_heap\":%u,\"psram\":%u}",
-    WIFI_HOSTNAME, WiFi.localIP().toString().c_str(), WiFi.RSSI(),
+    "{\"ok\":true,\"hostname\":\"esp-counter\",\"ap_ssid\":\"%s\",\"ap_ip\":\"192.168.4.1\","
+    "\"sta_ip\":\"%s\",\"sta_connected\":%s,\"rssi\":%d,\"uptime_s\":%lu,"
+    "\"free_heap\":%u,\"psram\":%u,\"jpg_ready\":%s,\"jpg_len\":%u}",
+    apSsid.c_str(),
+    staIp.c_str(),
+    staConnected ? "true" : "false",
+    WiFi.RSSI(),
     (unsigned long)(millis() / 1000),
-    (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getPsramSize());
+    (unsigned)ESP.getFreeHeap(),
+    (unsigned)ESP.getPsramSize(),
+    s_jpg_ready ? "true" : "false",
+    (unsigned)s_jpg_len);
   server.send(200, "application/json", js);
 }
 
 static void handleStream() {
   WiFiClient client = server.client();
   server.sendHeader("Access-Control-Allow-Origin", "*");
-  // Manual chunked MJPEG: send headers once, then boundary parts until client drops.
-  String head = String("HTTP/1.1 200 OK\r\nContent-Type: ") + STREAM_MIMETYPE +
-                "\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+  String head = String("HTTP/1.1 200 OK\r\nContent-Type: ") + "multipart/x-mixed-replace;boundary=frame" +
+              "\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
   client.print(head);
   uint32_t frames = 0; uint32_t t0 = millis();
   while (client.connected()) {
-    const uint8_t* jpg = nullptr; size_t len = 0;
-    if (!captureJpeg(&jpg, &len)) { delay(200); continue; }
-    client.printf("--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", STREAM_BOUNDARY, (unsigned)len);
-    client.write(jpg, len);
+    backgroundCapture(); // keep buffer fresh
+    if (!s_jpg_ready) { delay(50); continue; }
+    client.printf("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", (unsigned)s_jpg_len);
+    client.write(s_jpg_buf, s_jpg_len);
     client.print("\r\n");
     frames++;
-    // ~5 FPS cap for stream; /jpg polling path is the counted path (1Hz).
-    delay(200);
-    // Safety: reboot stream handler every 5 min so a stuck browser can't leak.
+    delay(200); // ~5 FPS cap
     if (millis() - t0 > 300000UL) break;
   }
 }
+
+// Captive portal: serve the WiFi config form for any host in AP mode.
+static void handleWifiConfigGet() {
+  String apSsid = buildApSsid();
+  bool haveCreds;
+  String ssid, pass;
+  haveCreds = readWifiCredentials(ssid, pass);
+  char html[1536];
+  snprintf(html, sizeof(html),
+    "<html><head><title>ESP-CAM WiFi Config</title>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<style>body{font-family:sans-serif;max-width:400px;margin:40px auto;padding:0 16px}"
+    "input{width:100%;padding:8px;margin:8px 0;border:1px solid #ccc;border-radius:4px}"
+    "button{width:100%;padding:10px;background:#0066cc;color:#fff;border:none;border-radius:4px;cursor:pointer}"
+    "button:hover{background:#0055aa}.note{font-size:0.9em;color:#666;margin-top:16px}</style>"
+    "</head><body>"
+    "<h1>ESP-CAM WiFi Setup</h1>"
+    "<p>Connect your phone/PC to AP <b>%s</b>, then enter the WiFi you want the camera to join.</p>"
+    "<form method='POST' action='/wifi-config'>"
+    "<label>WiFi SSID</label>"
+    "<input name='ssid' placeholder='Your home WiFi SSID' value='%s' required>"
+    "<label>WiFi Password</label>"
+    "<input name='pass' type='password' placeholder='WiFi password'>"
+    "<button type='submit'>Save &amp; Connect</button>"
+    "</form>"
+    "<p class='note'>Credentials are saved to NVS and restored on every reset.</p>"
+    "<p class='note'><a href='/wifi-reset'>Clear saved WiFi &amp; restart</a></p>"
+    "<img src='/jpg' width='240' style='margin-top:16px;border:1px solid #ccc'/>"
+    "</body></html>",
+    apSsid.c_str(),
+    haveCreds ? ssid.c_str() : "");
+  server.send(200, "text/html", html);
+}
+
+static void handleWifiConfigPost() {
+  if (!server.hasArg("ssid")) {
+    server.send(400, "text/plain", "Missing ssid parameter");
+    return;
+  }
+  String ssid = server.arg("ssid");
+  String pass = server.hasArg("pass") ? server.arg("pass") : "";
+  if (ssid.length() == 0) {
+    server.send(400, "text/plain", "SSID cannot be empty");
+    return;
+  }
+  if (!writeWifiCredentials(ssid, pass)) {
+    server.send(500, "text/plain", "Failed to save to NVS");
+    return;
+  }
+  server.send(200, "text/html",
+    "<html><body><h1>Saved!</h1>"
+    "<p>WiFi credentials saved to NVS. The camera will restart and connect to <b>"
+    + ssid + "</b>.</p>"
+    "<p>If you need to change WiFi later, reconnect to AP <b>" + buildApSsid() + "</b> and visit /wifi-config.</p>"
+    "<script>setTimeout(()=>{location.reload();},2000);</script>"
+    "</body></html>");
+  // Restart after a short delay so the response is sent.
+  delay(1000);
+  ESP.restart();
+}
+
+static void handleWifiReset() {
+  clearWifiCredentials();
+  server.send(200, "text/html",
+    "<html><body><h1>WiFi Credentials Cleared</h1>"
+    "<p>NVS WiFi credentials have been removed. The camera will restart in AP-only mode.</p>"
+    "<p>Connect to AP <b>" + buildApSsid() + "</b> and visit /wifi-config to set up WiFi again.</p>"
+    "<script>setTimeout(()=>{ESP.restart();},2000);</script>"
+    "</body></html>");
+  delay(1000);
+  ESP.restart();
+}
+
+// ------------------------------------------------------------------
+// setup / loop.
+// ------------------------------------------------------------------
 
 void setup() {
   Serial.begin(115200);
@@ -225,31 +390,67 @@ void setup() {
   Serial.println("\n[eye] head_counter Eye booting...");
   Serial.printf("[eye] psram=%u flash=%u\n", ESP.getPsramSize(), ESP.getFlashChipSize());
   if (LED_GPIO_NUM >= 0) { pinMode(LED_GPIO_NUM, OUTPUT); digitalWrite(LED_GPIO_NUM, LOW); }
+
   if (!initCamera()) {
-    Serial.println("[eye] camera init failed, retry in 3s (check flex cable + pins)");
+    Serial.println("[eye] camera init failed, retry in 3s");
     delay(3000);
     ESP.restart();
   }
-  // Grab JPEG scratch NOW (heap still whole). 64KB for 240x240 q60 (~25KB typical).
+
+  // Grab JPEG scratch NOW while heap is still whole.
   s_jpg_buf = (uint8_t*)malloc(JPG_BUF_SIZE);
   if (!s_jpg_buf) Serial.println("[eye] WARN no jpg scratch (captures will 503)");
   else Serial.printf("[eye] jpg scratch %uB heap=%u\n", JPG_BUF_SIZE, (unsigned)ESP.getFreeHeap());
-  if (!connectWiFi()) { for (;;) { delay(1000); Serial.println("[eye] HALT no wifi"); } }
+
+  // Always start AP (config portal) at 192.168.4.1.
+  WiFi.mode(WIFI_AP_STA);
+  startAp();
+
+  // Try STA to saved credentials (if any).
+  String ssid, pass;
+  if (readWifiCredentials(ssid, pass)) {
+    startSta(ssid, pass);
+  } else {
+    Serial.println("[eye] No saved WiFi credentials — AP-only mode until /wifi-config is used.");
+  }
+
+  // DNS captive portal: redirect all DNS queries to AP IP.
+  dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+  dnsServer.start(53, "*", AP_IP);
+
+  // Route registration.
   server.on("/", handleRoot);
   server.on("/jpg", handleJpg);
   server.on("/stream", handleStream);
   server.on("/tune", handleTune);
   server.on("/health", handleHealth);
+  server.on("/wifi-config", HTTP_GET, handleWifiConfigGet);
+  server.on("/wifi-config", HTTP_POST, handleWifiConfigPost);
+  server.on("/wifi-reset", HTTP_POST, handleWifiReset);
   server.begin();
-  Serial.printf("[eye] READY poll http://%s/jpg\n", WiFi.localIP().toString().c_str());
+
+  Serial.printf("[eye] READY. AP=%s (192.168.4.1) | poll http://192.168.4.1/jpg\n", buildApSsid().c_str());
 }
 
 void loop() {
+  // DNS captive portal processing (must be called frequently).
+  dnsServer.processNextRequest();
   server.handleClient();
-  // Reconnect guard for flaky home WiFi / hotspot swaps.
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[eye] wifi lost, reconnecting...");
-    WiFi.reconnect();
-    delay(2000);
+
+  // Background 4Hz frame capture into buffer.
+  backgroundCapture();
+
+  // STA reconnect guard: if we have saved creds but STA is down, retry.
+  if (WiFi.getMode() == WIFI_AP_STA && WiFi.status() != WL_CONNECTED) {
+    String ssid, pass;
+    if (readWifiCredentials(ssid, pass) && ssid.length() > 0) {
+      static unsigned long lastStaRetry = 0;
+      if (millis() - lastStaRetry > 10000) {
+        lastStaRetry = millis();
+        Serial.println("[eye] STA retry...");
+        WiFi.reconnect();
+      }
+    }
   }
+  delay(10);
 }

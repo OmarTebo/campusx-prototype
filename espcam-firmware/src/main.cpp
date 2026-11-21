@@ -24,6 +24,13 @@
 #include "esp_camera.h"
 #include "camera_pins.h"
 
+// mDNS hostname — the camera advertises itself as esp-counter.local on the LAN.
+// This lets any device on the same network (PC, phone, Docker host) reach it
+// without knowing the DHCP-assigned IP.
+static const char* MDNS_HOSTNAME = "esp-counter";
+static const char* MDNS_SERVICE = "_http._tcp";
+static const uint16_t MDNS_PORT = 80;
+
 static WebServer server(80);
 static DNSServer dnsServer;
 static Preferences prefs;
@@ -190,8 +197,24 @@ static void startAp() {
   Serial.printf("[eye] AP started: ssid=%s ip=%s\n", apSsid.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
+static void startMdns() {
+  if (!MDNS.begin(MDNS_HOSTNAME)) {
+    Serial.println("[eye] mDNS responder failed to start");
+  } else {
+    MDNS.addService(MDNS_SERVICE, "tcp", MDNS_PORT);
+    Serial.printf("[eye] mDNS responder active: http://%s.local\n", MDNS_HOSTNAME);
+  }
+}
+
+static void startAp() {
+  String apSsid = buildApSsid();
+  WiFi.softAPConfig(AP_IP, AP_GW, AP_SN);
+  WiFi.softAP(apSsid.c_str(), AP_PASSWORD);
+  Serial.printf("[eye] AP started: ssid=%s ip=%s\n", apSsid.c_str(), WiFi.softAPIP().toString().c_str());
+}
+
 static void startSta(const String& ssid, const String& pass) {
-  WiFi.setHostname("esp-counter");
+  WiFi.setHostname(MDNS_HOSTNAME);
   WiFi.setSleep(false);
   WiFi.begin(ssid.c_str(), pass.c_str());
   Serial.printf("[eye] STA connecting to %s...", ssid.c_str());
@@ -202,8 +225,9 @@ static void startSta(const String& ssid, const String& pass) {
   }
   Serial.println();
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("[eye] STA OK ip=%s rssi=%d\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    if (MDNS.begin("esp-counter")) Serial.printf("[eye] mDNS http://esp-counter.local\n");
+    Serial.printf("[eye] STA OK ip=%s rssi=%d hostname=%s\n",
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.getHostname());
+    startMdns();
   } else {
     Serial.println("[eye] STA FAILED (will retry in loop)");
   }
@@ -272,11 +296,12 @@ static void handleTune() {
 static void handleHealth() {
   String apSsid = buildApSsid();
   bool staConnected = (WiFi.status() == WL_CONNECTED);
-  char js[384];
+  char js[448];
   snprintf(js, sizeof(js),
-    "{\"ok\":true,\"hostname\":\"esp-counter\",\"ap_ssid\":\"%s\",\"ap_ip\":\"192.168.4.1\","
+    "{\"ok\":true,\"hostname\":\"%s\",\"mdns\":\"%s.local\",\"ap_ssid\":\"%s\",\"ap_ip\":\"192.168.4.1\","
     "\"sta_ip\":\"%s\",\"sta_connected\":%s,\"rssi\":%d,\"uptime_s\":%lu,"
     "\"free_heap\":%u,\"psram\":%u,\"jpg_ready\":%s,\"jpg_len\":%u}",
+    MDNS_HOSTNAME, MDNS_HOSTNAME,
     apSsid.c_str(),
     staIp.c_str(),
     staConnected ? "true" : "false",
@@ -406,6 +431,10 @@ void setup() {
   WiFi.mode(WIFI_AP_STA);
   startAp();
 
+  // mDNS works on the AP interface too — devices joining the AP can resolve
+  // esp-counter.local to reach the camera's config portal.
+  startMdns();
+
   // Try STA to saved credentials (if any).
   String ssid, pass;
   if (readWifiCredentials(ssid, pass)) {
@@ -437,6 +466,9 @@ void loop() {
   dnsServer.processNextRequest();
   server.handleClient();
 
+  // Keep mDNS responder alive (ESP-IDF requires periodic MDNS.update()).
+  MDNS.update();
+
   // Background 4Hz frame capture into buffer.
   backgroundCapture();
 
@@ -449,6 +481,8 @@ void loop() {
         lastStaRetry = millis();
         Serial.println("[eye] STA retry...");
         WiFi.reconnect();
+        // Re-advertise mDNS on reconnect so the new IP is published.
+        startMdns();
       }
     }
   }

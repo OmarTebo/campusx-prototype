@@ -75,9 +75,18 @@ services:
     ports:
       - "5000:5000"
     environment:
+      # CV_SOURCE: set to your ESP-CAM's IP or mDNS hostname.
+      #   - On the LAN (from the host machine): http://esp-counter.local:80/jpg  (mDNS)
+      #   - Inside Docker containers, mDNS does NOT resolve by default. Use
+      #     extra_hosts below to map 'espcam' to the ESP-CAM's DHCP IP, e.g.
+      #     http://espcam:80/jpg, OR set CV_SOURCE to the ESP-CAM's IP directly.
       - CV_SOURCE=http://espcam:80/jpg
       - CV_WEB_HOST=0.0.0.0
       - CV_WEB_PORT=5000
+    # Map 'espcam' to the ESP-CAM's IP so containers can reach it by name.
+    # REPLACE 192.168.x.x with your ESP-CAM's actual IP (check /health or DHCP).
+    extra_hosts:
+      - "espcam:192.168.x.x"
     # Uncomment to use the host webcam instead of ESP-CAM:
     # devices:
     #   - "/dev/video0:/dev/video0"

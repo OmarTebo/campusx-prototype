@@ -2,11 +2,10 @@ FROM nginx:alpine
 
 WORKDIR /usr/share/nginx/html
 
-# Copy static frontend assets
+# Static dashboard assets
 COPY . .
 
-# Expose port 5173 (Vite default, mapped to nginx 80 internally)
-EXPOSE 5173
+# Reverse-proxy config (serves static files + proxies /api to the backend)
+COPY nginx.conf /etc/nginx/conf.d/default.conf
 
-# Use nginx to serve static files
-CMD ["nginx", "-g", "daemon off;"]
+EXPOSE 80

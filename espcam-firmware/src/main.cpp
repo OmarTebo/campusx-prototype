@@ -46,11 +46,21 @@ static IPAddress AP_SN(255, 255, 255, 0);
 static const char* DNS_CAPTIVE_REDIRECT = "192.168.4.1";
 
 // ------------------------------------------------------------------
-// NVS (Preferences) keys for WiFi credentials.
+// NVS (Preferences) keys for WiFi + CV server push configuration.
 // ------------------------------------------------------------------
 static const char* NVS_NAMESPACE = "wifi_config";
 static const char* NVS_KEY_SSID = "ssid";
 static const char* NVS_KEY_PASS = "pass";
+static const char* NVS_KEY_SRV_HOST = "srv_host";
+static const char* NVS_KEY_SRV_PORT = "srv_port";
+
+static String s_srv_host = "";
+static uint16_t s_srv_port = 5000;
+static WiFiClient s_push_client;
+static unsigned long s_last_push = 0;
+static const unsigned long PUSH_INTERVAL_MS = 500; // 2 Hz outbound push to /ingest
+static uint32_t s_push_ok_count = 0;
+static bool s_last_push_ok = false;
 
 // ------------------------------------------------------------------
 // Frame buffer for 4Hz streaming.
@@ -81,13 +91,16 @@ static bool captureJpegToBuffer() {
     Serial.println("[eye] fb_get NULL");
     return false;
   }
+  const int fbWidth = fb->width;
+  const int fbHeight = fb->height;
+  const pixformat_t fbFormat = fb->format;
   s_jpg_len = 0;
   bool ok = frame2jpg_cb(fb, JPG_QUALITY, jpg_chunk_cb, nullptr);
   esp_camera_fb_return(fb);
   s_jpg_ready = ok && s_jpg_len > 0;
   if (!s_jpg_ready) {
     Serial.printf("[eye] frame2jpg_cb fail fb=%dx%d fmt=%d heap=%u\n",
-                  fb->width, fb->height, fb->format, (unsigned)ESP.getFreeHeap());
+                  fbWidth, fbHeight, fbFormat, (unsigned)ESP.getFreeHeap());
   }
   return s_jpg_ready;
 }
@@ -100,8 +113,60 @@ static void backgroundCapture() {
   }
 }
 
+static bool pushJpegToServer() {
+  if (!s_jpg_ready || s_jpg_len == 0 || s_srv_host.length() == 0 || s_srv_port == 0) return false;
+  if (WiFi.status() != WL_CONNECTED) return false;
+
+  s_push_client.setTimeout(1500);
+  if (!s_push_client.connect(s_srv_host.c_str(), s_srv_port, 1500)) {
+    s_last_push_ok = false;
+    return false;
+  }
+
+  char hdr[192];
+  int hlen = snprintf(hdr, sizeof(hdr),
+    "POST /ingest HTTP/1.1\r\n"
+    "Host: %s:%u\r\n"
+    "Content-Type: image/jpeg\r\n"
+    "Content-Length: %u\r\n"
+    "Connection: close\r\n\r\n",
+    s_srv_host.c_str(), (unsigned)s_srv_port, (unsigned)s_jpg_len);
+  if (hlen <= 0 || (size_t)hlen >= sizeof(hdr)) {
+    s_push_client.stop();
+    s_last_push_ok = false;
+    return false;
+  }
+
+  if (s_push_client.write((const uint8_t*)hdr, (size_t)hlen) != (size_t)hlen ||
+      s_push_client.write(s_jpg_buf, s_jpg_len) != s_jpg_len) {
+    s_push_client.stop();
+    s_last_push_ok = false;
+    return false;
+  }
+
+  unsigned long t0 = millis();
+  while (s_push_client.connected() && !s_push_client.available() && millis() - t0 < 1500) {
+    delay(2);
+  }
+  String statusLine = s_push_client.available() ? s_push_client.readStringUntil('\n') : "";
+  s_push_client.stop();
+
+  s_last_push_ok = (statusLine.indexOf("200") >= 0);
+  if (s_last_push_ok) s_push_ok_count++;
+  return s_last_push_ok;
+}
+
+static void backgroundPush() {
+  if (s_srv_host.length() == 0 || s_srv_port == 0 || WiFi.status() != WL_CONNECTED) return;
+  unsigned long now = millis();
+  if (now - s_last_push >= PUSH_INTERVAL_MS) {
+    s_last_push = now;
+    pushJpegToServer();
+  }
+}
+
 static bool initCamera() {
-  camera_config_t config;
+  camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = Y2_GPIO_NUM;
@@ -116,8 +181,8 @@ static bool initCamera() {
   config.pin_pclk = PCLK_GPIO_NUM;
   config.pin_vsync = VSYNC_GPIO_NUM;
   config.pin_href = HREF_GPIO_NUM;
-  config.pin_sscb_sda = SIOD_GPIO_NUM;
-  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_sccb_sda = SIOD_GPIO_NUM;
+  config.pin_sccb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = XCLK_FREQ_HZ;
@@ -154,18 +219,23 @@ static bool initCamera() {
 // NVS WiFi credential helpers.
 // ------------------------------------------------------------------
 
-static bool readWifiCredentials(String& ssid, String& pass) {
+static bool readWifiCredentials(String& ssid, String& pass, String& srvHost, uint16_t& srvPort) {
   if (!prefs.begin(NVS_NAMESPACE, false)) return false;
   ssid = prefs.getString(NVS_KEY_SSID, "");
   pass = prefs.getString(NVS_KEY_PASS, "");
+  srvHost = prefs.getString(NVS_KEY_SRV_HOST, "");
+  srvPort = prefs.getUShort(NVS_KEY_SRV_PORT, 5000);
+  if (srvPort == 0) srvPort = 5000;
   prefs.end();
   return (ssid.length() > 0);
 }
 
-static bool writeWifiCredentials(const String& ssid, const String& pass) {
+static bool writeWifiCredentials(const String& ssid, const String& pass, const String& srvHost, uint16_t srvPort) {
   if (!prefs.begin(NVS_NAMESPACE, false)) return false;
   prefs.putString(NVS_KEY_SSID, ssid);
   prefs.putString(NVS_KEY_PASS, pass);
+  prefs.putString(NVS_KEY_SRV_HOST, srvHost);
+  prefs.putUShort(NVS_KEY_SRV_PORT, srvPort ? srvPort : 5000);
   prefs.end();
   return true;
 }
@@ -174,6 +244,8 @@ static bool clearWifiCredentials() {
   if (!prefs.begin(NVS_NAMESPACE, false)) return false;
   prefs.remove(NVS_KEY_SSID);
   prefs.remove(NVS_KEY_PASS);
+  prefs.remove(NVS_KEY_SRV_HOST);
+  prefs.remove(NVS_KEY_SRV_PORT);
   prefs.end();
   return true;
 }
@@ -204,13 +276,6 @@ static void startMdns() {
     MDNS.addService(MDNS_SERVICE, "tcp", MDNS_PORT);
     Serial.printf("[eye] mDNS responder active: http://%s.local\n", MDNS_HOSTNAME);
   }
-}
-
-static void startAp() {
-  String apSsid = buildApSsid();
-  WiFi.softAPConfig(AP_IP, AP_GW, AP_SN);
-  WiFi.softAP(apSsid.c_str(), AP_PASSWORD);
-  Serial.printf("[eye] AP started: ssid=%s ip=%s\n", apSsid.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
 static void startSta(const String& ssid, const String& pass) {
@@ -295,12 +360,14 @@ static void handleTune() {
 
 static void handleHealth() {
   String apSsid = buildApSsid();
+  String staIp = WiFi.localIP().toString();
   bool staConnected = (WiFi.status() == WL_CONNECTED);
-  char js[448];
+  char js[576];
   snprintf(js, sizeof(js),
     "{\"ok\":true,\"hostname\":\"%s\",\"mdns\":\"%s.local\",\"ap_ssid\":\"%s\",\"ap_ip\":\"192.168.4.1\","
     "\"sta_ip\":\"%s\",\"sta_connected\":%s,\"rssi\":%d,\"uptime_s\":%lu,"
-    "\"free_heap\":%u,\"psram\":%u,\"jpg_ready\":%s,\"jpg_len\":%u}",
+    "\"free_heap\":%u,\"psram\":%u,\"jpg_ready\":%s,\"jpg_len\":%u,"
+    "\"server_host\":\"%s\",\"server_port\":%u,\"push_ok\":%s,\"push_count\":%lu}",
     MDNS_HOSTNAME, MDNS_HOSTNAME,
     apSsid.c_str(),
     staIp.c_str(),
@@ -310,7 +377,11 @@ static void handleHealth() {
     (unsigned)ESP.getFreeHeap(),
     (unsigned)ESP.getPsramSize(),
     s_jpg_ready ? "true" : "false",
-    (unsigned)s_jpg_len);
+    (unsigned)s_jpg_len,
+    s_srv_host.c_str(),
+    (unsigned)s_srv_port,
+    s_last_push_ok ? "true" : "false",
+    (unsigned long)s_push_ok_count);
   server.send(200, "application/json", js);
 }
 
@@ -333,36 +404,45 @@ static void handleStream() {
   }
 }
 
-// Captive portal: serve the WiFi config form for any host in AP mode.
+// Captive portal: serve the WiFi + CV server config form for any host in AP mode.
 static void handleWifiConfigGet() {
   String apSsid = buildApSsid();
   bool haveCreds;
-  String ssid, pass;
-  haveCreds = readWifiCredentials(ssid, pass);
-  char html[1536];
+  String ssid, pass, srvHost;
+  uint16_t srvPort = 5000;
+  haveCreds = readWifiCredentials(ssid, pass, srvHost, srvPort);
+  char html[2560];
   snprintf(html, sizeof(html),
-    "<html><head><title>ESP-CAM WiFi Config</title>"
+    "<html><head><title>ESP-CAM Setup</title>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
     "<style>body{font-family:sans-serif;max-width:400px;margin:40px auto;padding:0 16px}"
     "input{width:100%;padding:8px;margin:8px 0;border:1px solid #ccc;border-radius:4px}"
     "button{width:100%;padding:10px;background:#0066cc;color:#fff;border:none;border-radius:4px;cursor:pointer}"
     "button:hover{background:#0055aa}.note{font-size:0.9em;color:#666;margin-top:16px}</style>"
     "</head><body>"
-    "<h1>ESP-CAM WiFi Setup</h1>"
-    "<p>Connect your phone/PC to AP <b>%s</b>, then enter the WiFi you want the camera to join.</p>"
+    "<h1>ESP-CAM Setup</h1>"
+    "<p>Connect your phone/PC to AP <b>%s</b>, then enter WiFi &amp; CV Server details.</p>"
     "<form method='POST' action='/wifi-config'>"
     "<label>WiFi SSID</label>"
-    "<input name='ssid' placeholder='Your home WiFi SSID' value='%s' required>"
+    "<input name='ssid' placeholder='Your WiFi SSID' value='%s' required>"
     "<label>WiFi Password</label>"
-    "<input name='pass' type='password' placeholder='WiFi password'>"
+    "<input name='pass' type='password' placeholder='Leave blank to keep existing'>"
+    "<label>CV Server IP / Host (optional push target)</label>"
+    "<input name='srv_host' placeholder='e.g. 192.168.100.115' value='%s'>"
+    "<label>CV Server Port</label>"
+    "<input name='srv_port' type='number' min='1' max='65535' value='%u'>"
     "<button type='submit'>Save &amp; Connect</button>"
     "</form>"
-    "<p class='note'>Credentials are saved to NVS and restored on every reset.</p>"
-    "<p class='note'><a href='/wifi-reset'>Clear saved WiFi &amp; restart</a></p>"
+    "<p class='note'>Credentials &amp; server target are saved to NVS and restored on every reset.</p>"
+    "<form method='POST' action='/wifi-reset' style='margin-top:12px'>"
+    "<button type='submit' style='background:#b91c1c'>Clear saved WiFi &amp; restart</button>"
+    "</form>"
     "<img src='/jpg' width='240' style='margin-top:16px;border:1px solid #ccc'/>"
     "</body></html>",
     apSsid.c_str(),
-    haveCreds ? ssid.c_str() : "");
+    haveCreds ? ssid.c_str() : "",
+    srvHost.c_str(),
+    (unsigned)srvPort);
   server.send(200, "text/html", html);
 }
 
@@ -371,21 +451,34 @@ static void handleWifiConfigPost() {
     server.send(400, "text/plain", "Missing ssid parameter");
     return;
   }
+  String oldSsid, oldPass, oldHost;
+  uint16_t oldPort = 5000;
+  readWifiCredentials(oldSsid, oldPass, oldHost, oldPort);
+
   String ssid = server.arg("ssid");
+  ssid.trim();
   String pass = server.hasArg("pass") ? server.arg("pass") : "";
+  if (pass.length() == 0 && ssid == oldSsid) {
+    pass = oldPass;
+  }
+  String srvHost = server.hasArg("srv_host") ? server.arg("srv_host") : "";
+  srvHost.trim();
+  long parsedPort = server.hasArg("srv_port") ? server.arg("srv_port").toInt() : 5000;
+  uint16_t srvPort = (parsedPort > 0 && parsedPort <= 65535) ? (uint16_t)parsedPort : 5000;
+
   if (ssid.length() == 0) {
     server.send(400, "text/plain", "SSID cannot be empty");
     return;
   }
-  if (!writeWifiCredentials(ssid, pass)) {
+  if (!writeWifiCredentials(ssid, pass, srvHost, srvPort)) {
     server.send(500, "text/plain", "Failed to save to NVS");
     return;
   }
   server.send(200, "text/html",
     "<html><body><h1>Saved!</h1>"
-    "<p>WiFi credentials saved to NVS. The camera will restart and connect to <b>"
-    + ssid + "</b>.</p>"
-    "<p>If you need to change WiFi later, reconnect to AP <b>" + buildApSsid() + "</b> and visit /wifi-config.</p>"
+    "<p>Configuration saved to NVS. The camera will restart and connect to <b>"
+    + ssid + "</b> (CV push: <b>" + (srvHost.length() ? srvHost + ":" + String(srvPort) : String("disabled")) + "</b>).</p>"
+    "<p>If you need to change settings later, reconnect to AP <b>" + buildApSsid() + "</b> and visit /wifi-config.</p>"
     "<script>setTimeout(()=>{location.reload();},2000);</script>"
     "</body></html>");
   // Restart after a short delay so the response is sent.
@@ -399,7 +492,7 @@ static void handleWifiReset() {
     "<html><body><h1>WiFi Credentials Cleared</h1>"
     "<p>NVS WiFi credentials have been removed. The camera will restart in AP-only mode.</p>"
     "<p>Connect to AP <b>" + buildApSsid() + "</b> and visit /wifi-config to set up WiFi again.</p>"
-    "<script>setTimeout(()=>{ESP.restart();},2000);</script>"
+    "<script>setTimeout(()=>{location.href='/wifi-config';},3000);</script>"
     "</body></html>");
   delay(1000);
   ESP.restart();
@@ -435,9 +528,12 @@ void setup() {
   // esp-counter.local to reach the camera's config portal.
   startMdns();
 
-  // Try STA to saved credentials (if any).
+  // Try STA + CV push target from NVS (if any).
   String ssid, pass;
-  if (readWifiCredentials(ssid, pass)) {
+  if (readWifiCredentials(ssid, pass, s_srv_host, s_srv_port)) {
+    if (s_srv_host.length() > 0) {
+      Serial.printf("[eye] CV push target: http://%s:%u/ingest\n", s_srv_host.c_str(), (unsigned)s_srv_port);
+    }
     startSta(ssid, pass);
   } else {
     Serial.println("[eye] No saved WiFi credentials — AP-only mode until /wifi-config is used.");
@@ -466,23 +562,20 @@ void loop() {
   dnsServer.processNextRequest();
   server.handleClient();
 
-  // Keep mDNS responder alive (ESP-IDF requires periodic MDNS.update()).
-  MDNS.update();
-
-  // Background 4Hz frame capture into buffer.
+  // Background 4Hz frame capture into buffer + 2Hz outbound push to CV server (if configured).
   backgroundCapture();
+  backgroundPush();
 
   // STA reconnect guard: if we have saved creds but STA is down, retry.
   if (WiFi.getMode() == WIFI_AP_STA && WiFi.status() != WL_CONNECTED) {
-    String ssid, pass;
-    if (readWifiCredentials(ssid, pass) && ssid.length() > 0) {
+    String ssid, pass, srvHost;
+    uint16_t srvPort = 5000;
+    if (readWifiCredentials(ssid, pass, srvHost, srvPort) && ssid.length() > 0) {
       static unsigned long lastStaRetry = 0;
       if (millis() - lastStaRetry > 10000) {
         lastStaRetry = millis();
         Serial.println("[eye] STA retry...");
         WiFi.reconnect();
-        // Re-advertise mDNS on reconnect so the new IP is published.
-        startMdns();
       }
     }
   }

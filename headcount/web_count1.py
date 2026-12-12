@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 import cv2
 import numpy as np
 import requests
-from flask import Flask, Response, jsonify
+from flask import Flask, Response, jsonify, request
 
 # ================== الإعدادات ==================
-SOURCE = os.getenv("CV_SOURCE", "0")                      # 0 = 웹캠 | "http://espcam:80/jpg" = ESP32-CAM
+SOURCE = os.getenv("CV_SOURCE", "0")                      # "push" = ESP-CAM POSTs /ingest | 0 = webcam | URL = pull
 ACTIVE_FROM, ACTIVE_TO = 0, 24  # يشتغل من 9 الصبح لـ 3 العصر (بتوقيت الجهاز)
 IMGSZ = int(os.getenv("CV_IMGSZ", "320"))  # صورة 240x240 بتتكبّر لـ 320 (أو 640 لكاميرات أعلى) قبل الموديل
 
@@ -29,12 +29,29 @@ IGNORE_ZONES = [
 
 cap = None
 model = None
+push_lock = threading.Lock()
+pushed_frame = {"bytes": None, "at": 0.0}
+PUSH_STALE_SECONDS = float(os.getenv("CV_PUSH_STALE_SECONDS", "5"))
+MAX_PUSH_BYTES = 5 * 1024 * 1024
 state = {"count": 0, "cand": 0, "status": "starting", "infer": 0.0, "ts": "",
          "jpg": None, "log": []}
 
 
 def read_frame():
     global cap
+    with push_lock:
+        data = pushed_frame["bytes"]
+        pushed_at = pushed_frame["at"]
+        if data is not None and (time.time() - pushed_at) <= PUSH_STALE_SECONDS:
+            pushed_frame["bytes"] = None
+        else:
+            data = None
+    if data is not None:
+        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+
+    if str(SOURCE).strip().lower() == "push":
+        return None
+
     source_int = None
     try:
         source_int = int(SOURCE)
@@ -183,9 +200,27 @@ def js():
                    infer_ms=state["infer"], ts=state["ts"])
 
 
+@app.route("/ingest", methods=["POST"])
+def ingest():
+    if "frame" in request.files:
+        data = request.files["frame"].read()
+    elif "image" in request.files:
+        data = request.files["image"].read()
+    else:
+        data = request.get_data(cache=False)
+    if not data:
+        return jsonify(ok=False, error="empty frame"), 400
+    if len(data) > MAX_PUSH_BYTES:
+        return jsonify(ok=False, error="frame too large"), 413
+    with push_lock:
+        pushed_frame["bytes"] = data
+        pushed_frame["at"] = time.time()
+    return jsonify(ok=True, bytes=len(data))
+
+
 @app.route("/health")
 def health():
     return jsonify(status="ok")
 
 
-app.run(host="0.0.0.0", port=5000)
+app.run(host="0.0.0.0", port=5000, threaded=True)

@@ -13,16 +13,12 @@
 - [x] **1.6 Spam-test dev & registry flow:** Verified `dev-watch.js` auto-restart on edit (<2s, zero rebuild), `frontend/` live nginx bind-mount refresh, `mssql-init` repeated runs (`Rooms=2, Nodes=2, Devices=2, Metrics=10, AlertRules=2`), and Docker Hub publish + pull (`docker.io/omartebo/campusx-frontend:latest`).
 - [x] **1.7 GitHub / Registry CI/CD & Teammate Portability:** Root `origin` set to `https://github.com/OmarTebo/campusx-prototype.git`, converted `CampusX_Backend_v2`, `CampusX-Firmware`, and `headcount` from `160000` gitlinks into monorepo directories (nested `.git` backed up in scratch), `gh` CLI authenticated as `OmarTebo`, Docker Hub authenticated as `omartebo`, `docker-compose.prod.yml` defaults to `omartebo`. Ready to push `main` and watch `.github/workflows/ci.yml`.
 
-## Stage 2: Deep Code Audit & Git Hygiene ("Dig the Past")
-- [x] **2.1 Reconcile dirty working tree:** Converted submodules into monorepo on `main`, pushed to `OmarTebo/campusx-prototype`, verified `frontend/` vs `CampusX_Backend_v2/public/` diff (`labs.js`, `login.js`, `settings-account.js` drifted; `frontend/` is newer). *(Remaining cleanup: sync or deprecate `CampusX_Backend_v2/public/`.)*
-- [x] **2.2 Backend audit:** Audited `sqlserver.js`, `telemetryService.js`, `mqttService.js`, `commandResponseService.js`, `occupancyAutomationService.js`, `security.js`, `dashboardAuth.js`, `routes/api.js`, `sqlserver-init/01..07`. Logged real findings in `.opencode/SHORTCOMINGS.md` (batch rollback on 1 bad reading, integer-only IDs on `POST /nodes|devices`, auth coupling).
-- [x] **2.3 CV & Firmware audit:** Audited `headcount/web_count1.py`, `mqtt_bridge.py`, `espcam-firmware/src/main.cpp`, and `CampusX-Firmware/board3/`.
-  - `board3`: `payload[512]` / `payload[used]` bounds bug in `telem_smoke.cpp`/`unit_common.cpp`.
-  - `espcam-firmware/src/main.cpp` bugs to fix before flashing:
-    - Duplicate `startAp()` definition (lines 193 & 209)
-    - Undeclared `staIp` in `handleHealth()` (line 306)
-    - `esp_camera_fb_return(fb)` called before logging `fb->width`/`fb->height`/`fb->format` in `captureJpegToBuffer()` (lines 86–90)
-    - `/wifi-reset` linked via GET `<a href='/wifi-reset'>` (line 361) while registered as `HTTP_POST` only (line 458), plus invalid `ESP.restart()` inside client-side `<script>` (line 402)
+## Stage 2: Deep Code Audit & Grounding Fixes ("Dig the Past")
+- [~] **2.1 Reconcile dirty working tree & dual frontend:** Converted submodules into monorepo on `main`, pushed to `OmarTebo/campusx-prototype`. **Remaining fix:** sync `frontend/` (`labs.js`, `login.js`, `settings-account.js`) over stale `CampusX_Backend_v2/public/` or deprecate `public/`.
+- [~] **2.2 Backend audit & grounding fixes:** Audited `sqlserver.js`, `telemetryService.js`, `mqttService.js`, `commandResponseService.js`, `occupancyAutomationService.js`, `security.js`, `dashboardAuth.js`, `routes/api.js`, `sqlserver-init/01..07`. **Remaining fixes:** handle non-finite/unregistered individual readings in `telemetryService.js` without rolling back valid siblings, and verify SQL downtime / NaN/-127 handling.
+- [~] **2.3 CV & Firmware audit & fixes:**
+  - [x] `espcam-firmware/src/main.cpp`: fixed all 7 compile/runtime bugs AND implemented **Option A outbound frame push** (`srv_host` + `srv_port` in NVS + `/wifi-config`, `POST /ingest` at 2 Hz, `/health` status fields) paired with `POST /ingest` in `headcount/web_count1.py`.
+  - [ ] `CampusX-Firmware/board3`: fix `payload[512]` / `payload[used]` bounds bug in `telem_smoke.cpp`/`unit_common.cpp` and audit `telem_fan_cmd.cpp` vs `mqttTopics.js` / `contract.js`.
 
 ## Stage 3: Backend Re-architecture & Minimal Debug UI
 - [ ] **3.1 Isolate auth & capability policy:** Extract `requireDashboardApi`, `apiKeyGuard`, and device-capability checks into a dedicated policy module; keep `/api/v1/health` contract-clean.

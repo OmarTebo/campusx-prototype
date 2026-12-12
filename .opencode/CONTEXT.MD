@@ -41,7 +41,8 @@
    - Dual frontend drift: both `CampusX_Backend_v2/public/` and `frontend/` have uncommitted edits.
 
 4. **CV Services:**
-   - `headcount/requirements.txt` & `headcount/Dockerfile`: CPU-only `torch==2.14.1+cpu`, `torchvision==0.29.1+cpu`, `opencv-python-headless==4.14.0.94`, `lap==0.5.14`, `Flask==3.1.3`, `numpy==2.4.6`, `python-dotenv==1.2.4`, `requests==2.34.2`, `ultralytics==8.4.216`, `ultralytics-platform==0.1.120`, `ultralytics-thop==2.2.5`, plus Docker build-time sanity check; `web_count1.py` uses `CV_IMGSZ` env var (default `320`).
+   - `headcount/requirements.txt` & `headcount/Dockerfile`: CPU-only `torch==2.14.1+cpu`, `torchvision==0.29.1+cpu`, `opencv-python-headless==4.14.0.94`, `lap==0.5.14`, `Flask==3.1.3`, `numpy==2.4.6`, `python-dotenv==1.2.4`, `requests==2.34.2`, `ultralytics==8.4.216`, `ultralytics-platform==0.1.120`, `ultralytics-thop==2.2.5`, plus Docker build-time sanity check (`Sanity OK: 2.14.1+cpu 0.29.1+cpu 4.14.0 8.4.216 0.5.14` verified in CI run `49037512998` / job `150835909978`, 2m38s, digest `sha256:13e676996b183408ae75a6d119c8491d9410836bd2b88ea1ae57c45850bc9cb4`); `web_count1.py` uses `CV_IMGSZ` env var (default `320`) and accepts `POST /ingest` frames (Option A push) with fallback to `CV_SOURCE` pull.
+   - `espcam-firmware/src/main.cpp`: patched 7 compile/runtime bugs + added **Option A outbound push** (`srv_host`, `srv_port` in NVS `wifi_config` & `/wifi-config`, 2 Hz `POST /ingest`, `/health` push fields). Local bench ESP-CAM confirmed at `192.168.100.29` (overridden in gitignored `.env`).
    - `CampusX_Backend_v2/computer-vision/Dockerfile`: uses `requirements-bridge.txt` (`paho-mqtt==2.2.0`, `python-dotenv==1.2.4`) and copies `mqtt_bridge.py` → **205MB** (down from 9.76GB).
 
 5. **`.gitignore` & `.env.example`:**

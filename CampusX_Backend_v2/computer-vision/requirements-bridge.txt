@@ -1,0 +1,3 @@
+# Minimal runtime dependencies for mqtt_bridge.py only (no Flask/OpenCV/Torch)
+paho-mqtt==2.2.0
+python-dotenv==1.2.4

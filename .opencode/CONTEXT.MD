@@ -13,11 +13,11 @@
   - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) is on branch **`main`** (left `rpi5-port-option-c`) with `origin = https://github.com/OmarTebo/campusx-prototype.git` (currently empty `PRIVATE` repo on GitHub).
   - `gh` CLI is logged in as `OmarTebo` (keyring token from `C:\Users\Om4ri\github-token.txt`; repo access works, `user/packages` returned 403).
   - Docker Hub (`https://index.docker.io/v1/`) is logged in as **`omartebo`**; tested `docker push` / `docker pull` with `omartebo/campusx-frontend:latest`.
-  - **CRITICAL GIT BLOCKER:** `CampusX_Backend_v2`, `CampusX-Firmware`, and `headcount` are `160000` gitlinks in root index with NO `.gitmodules` and local commits (`3da8615`, `74b88f3`, `3e0fce4`) that do NOT exist on upstream teammate repos (`yohana24/CampusX_Backend_v2`, `CampusX-Alpha/CampusX-Firmware`, `hanysalma311-ux/headcount`). Must flatten into monorepo folders or fork submodules before pushing `main` to GitHub.
-  - Submodule remotes:
-    - `CampusX_Backend_v2` → `https://github.com/yohana24/CampusX_Backend_v2.git`
-    - `CampusX-Firmware` → `https://github.com/CampusX-Alpha/CampusX-Firmware.git`
-    - `headcount` → `https://github.com/hanysalma311-ux/headcount.git`
+  - **Monorepo Layout (verified 2026-12-13):** `CampusX_Backend_v2/`, `CampusX-Firmware/`, and `headcount/` are now regular tracked directories inside the root `campusx_prototype` monorepo (their old nested `.git` directories were backed up to `scratch/submodule-git-backups/`). One `git clone` gets all services.
+  - Former upstream origins (for reference only):
+    - `CampusX_Backend_v2` ← `https://github.com/yohana24/CampusX_Backend_v2.git`
+    - `CampusX-Firmware` ← `https://github.com/CampusX-Alpha/CampusX-Firmware.git`
+    - `headcount` ← `https://github.com/hanysalma311-ux/headcount.git`
 - **Hardware Policy:** Sensors (`DHT22`, `LDR`, `PIR`, `INMP441`, relay) exist physically but are unwired; simulated telemetry (`telem_smoke`, mock publishers) is sufficient.
 
 ---

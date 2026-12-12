@@ -1,4 +1,7 @@
 /* CampusX command sender tracking migration. Safe to execute more than once. */
+USE CampusX;
+GO
+
 IF OBJECT_ID(N'dbo.Commands', N'U') IS NULL
     THROW 50001, 'dbo.Commands does not exist. Run the CampusX database setup first.', 1;
 GO

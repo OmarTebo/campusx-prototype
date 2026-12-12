@@ -41,8 +41,9 @@ mssql-data/
 
 # Secrets
 wifi_secrets.h
-wifi_secrets.example.h
+!wifi_secrets.example.h
 .env*
+!.env.example
 
 # IDE
 .vscode/

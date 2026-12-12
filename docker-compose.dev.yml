@@ -1,0 +1,27 @@
+# Development overlay: bind-mounts source files so code edits apply immediately
+# without rebuilding containers or re-downloading pip/npm dependencies.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+
+services:
+  backend:
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=development
+    volumes:
+      - ./CampusX_Backend_v2/src:/app/src
+      - ./CampusX_Backend_v2/scripts:/app/scripts:ro
+    command: ["node", "--watch", "src/server.js"]
+
+  frontend:
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+      - ./frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+  cv-headcounter:
+    volumes:
+      - ./headcount/web_count1.py:/app/web_count1.py:ro
+
+  mqtt-bridge:
+    volumes:
+      - ./CampusX_Backend_v2/computer-vision/mqtt_bridge.py:/app/mqtt_bridge.py:ro

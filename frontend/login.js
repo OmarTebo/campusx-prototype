@@ -13,7 +13,7 @@
   }
 
   function safeNext(value) {
-    if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/dashboard';
+    if (!value || !value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/index.html';
     return value;
   }
 
@@ -54,7 +54,7 @@
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload?.error?.message || `Login failed (${response.status}).`);
       passwordInput.value = '';
-      location.replace(next || payload.redirectTo || '/dashboard');
+      location.replace(next || '/index.html');
     } catch (error) {
       showError(error.message || 'Unable to sign in. Check the backend and try again.');
       submit.disabled = false;

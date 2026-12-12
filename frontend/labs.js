@@ -1,4 +1,4 @@
-﻿(() => {
+(() => {
   'use strict';
 
   const API = '/api/v1';
@@ -42,14 +42,14 @@
       cache: 'no-store',
       headers,
     });
-    if (response.status === 401) {
-      location.replace(`/login.html?next=${encodeURIComponent(location.pathname + location.search)}`);
-      throw new Error('Your login session has expired. Please sign in again.');
-    }
     const text = await response.text();
     let payload = {};
     try { payload = text ? JSON.parse(text) : {}; } catch { payload = { message: text }; }
-    if (response.status === 403 && retry && !key && !state.apiKeyPrompted) {
+    if (response.status === 401 && payload?.error?.code === 'AUTH_REQUIRED') {
+      location.replace(`/login.html?next=${encodeURIComponent(location.pathname + location.search)}`);
+      throw new Error('Your login session has expired. Please sign in again.');
+    }
+    if ((response.status === 401 || response.status === 403) && retry && !key && !state.apiKeyPrompted) {
       state.apiKeyPrompted = true;
       const entered = window.prompt('Enter the CampusX API key from the server .env file:');
       if (entered?.trim()) {
@@ -96,8 +96,8 @@
 
     button.disabled = true;
     button.classList.add('is-loading');
-    button.querySelector('span').textContent = 'Saving labâ€¦';
-    setCreateLabFeedback('Connecting to CampusX and saving the new labâ€¦', 'info');
+    button.querySelector('span').textContent = 'Saving lab…';
+    setCreateLabFeedback('Connecting to CampusX and saving the new lab…', 'info');
 
     try {
       const response = await api('/rooms', true, {
@@ -206,8 +206,8 @@
       const cap = numberOrNull(field(room, 'capacity')); const pct = cap && count !== null ? Math.max(0, Math.min(100, count / cap * 100)) : null;
       const active = id === Number(state.selectedRoomId);
       return `<article class="lab-card${active ? ' selected' : ''}" data-room-id="${id}" tabindex="0" role="button" aria-label="View ${esc(roomNameOf(room))}">
-        <div class="lab-card-top"><div class="lab-card-identity"><div class="lab-card-icon"><i data-lucide="building-2"></i></div><div class="lab-card-title"><strong>${esc(roomNameOf(room))}</strong><span>${esc(roomCodeOf(room))}${field(room, 'locationDetails') ? ` آ· ${esc(field(room, 'locationDetails'))}` : ''}</span></div></div>${statusMarkup(roomStatus(room))}</div>
-        <div class="lab-card-occupancy"><div><span>Current occupancy</span><strong>${count === null ? 'â€”' : Math.round(count)}</strong><small>${count === null ? 'No people-count data' : `people detected آ· ${cap ? `${Math.max(0, cap - count)} spaces available` : 'capacity not set'}`}</small></div><div style="text-align:right"><span>Devices online</span><strong style="font-size:18px">${online}<small style="font-size:10px"> / ${devices.length}</small></strong></div></div>
+        <div class="lab-card-top"><div class="lab-card-identity"><div class="lab-card-icon"><i data-lucide="building-2"></i></div><div class="lab-card-title"><strong>${esc(roomNameOf(room))}</strong><span>${esc(roomCodeOf(room))}${field(room, 'locationDetails') ? ` · ${esc(field(room, 'locationDetails'))}` : ''}</span></div></div>${statusMarkup(roomStatus(room))}</div>
+        <div class="lab-card-occupancy"><div><span>Current occupancy</span><strong>${count === null ? '—' : Math.round(count)}</strong><small>${count === null ? 'No people-count data' : `people detected · ${cap ? `${Math.max(0, cap - count)} spaces available` : 'capacity not set'}`}</small></div><div style="text-align:right"><span>Devices online</span><strong style="font-size:18px">${online}<small style="font-size:10px"> / ${devices.length}</small></strong></div></div>
         ${pct === null ? '' : `<div class="lab-mini-progress"><span style="width:${pct}%"></span></div>`}
         <div class="lab-card-bottom"><span><i data-lucide="bell"></i><b>${alerts}</b> open alerts</span><span><i data-lucide="clock-3"></i>${age(freshness(id))}</span></div>
       </article>`;
@@ -223,7 +223,7 @@
   function metricCard(title, aliases, unit, icon, decimals = 1) {
     const map = metricsFor(Number(state.selectedRoomId));
     const item = metricValue(map, aliases);
-    const value = item.value === null ? 'â€”' : typeof item.value === 'number' ? `${Number(item.value.toFixed(decimals))}${unit}` : `${item.value}${unit}`;
+    const value = item.value === null ? '—' : typeof item.value === 'number' ? `${Number(item.value.toFixed(decimals))}${unit}` : `${item.value}${unit}`;
     return `<div class="labs-metric"><span><i data-lucide="${icon}" style="width:11px;height:11px;vertical-align:-2px;margin-right:4px"></i>${title}</span><strong>${esc(value)}</strong><small>${item.row ? `Updated ${age(field(item.row, 'recordedAt', 'recorded_at', 'receivedAt'))}` : 'No reading received'}</small></div>`;
   }
 
@@ -238,20 +238,20 @@
     const count = occ.count; const pct = cap && count !== null ? Math.max(0, Math.min(100, count / cap * 100)) : 0;
     const activeDevices = devices.filter((d) => Boolean(field(d, 'isActive')));
     const metricCards = [
-      metricCard('Temperature', ['temperature', 'temp_c', 'temp'], 'آ°C', 'thermometer', 1),
+      metricCard('Temperature', ['temperature', 'temp_c', 'temp'], '°C', 'thermometer', 1),
       metricCard('Humidity', ['humidity', 'relative_humidity'], '%', 'droplets', 1),
-      metricCard('COâ‚‚', ['co2_ppm', 'co2'], ' ppm', 'wind', 0),
+      metricCard('CO₂', ['co2_ppm', 'co2'], ' ppm', 'wind', 0),
       metricCard('Air quality', ['air_quality', 'air_quality_index', 'aqi'], '', 'activity', 0),
       metricCard('Smoke', ['smoke', 'smoke_level'], '', 'flame', 0),
       metricCard('People detected', ['people_count'], '', 'users', 0),
     ].join('');
     host.innerHTML = `<section class="labs-detail-panel" data-room-id="${id}">
-      <div class="labs-detail-heading"><div><h3>${esc(roomNameOf(room))}</h3><p>${esc(roomCodeOf(room))}${field(room, 'locationDetails') ? ` آ· ${esc(field(room, 'locationDetails'))}` : ''}</p></div>${statusMarkup(roomStatus(room))}</div>
+      <div class="labs-detail-heading"><div><h3>${esc(roomNameOf(room))}</h3><p>${esc(roomCodeOf(room))}${field(room, 'locationDetails') ? ` · ${esc(field(room, 'locationDetails'))}` : ''}</p></div>${statusMarkup(roomStatus(room))}</div>
       <div class="labs-detail-actions"><a class="labs-small-link" href="devices.html"><i data-lucide="cpu"></i>Manage devices</a><a class="labs-small-link" href="control-panel.html"><i data-lucide="sliders-horizontal"></i>Open Control Panel</a></div>
       <section class="labs-detail-section"><h4><i data-lucide="activity"></i>Environment & sensors</h4><div class="labs-metric-grid">${metricCards}</div></section>
-      <section class="labs-detail-section"><h4><i data-lucide="users"></i>Room occupancy</h4><div class="labs-occupancy-box"><div class="labs-occupancy-head"><strong>${count === null ? 'No occupancy reading' : `${Math.round(count)} ${Math.round(count) === 1 ? 'person' : 'people'} detected`}</strong><span>${cap ? `${Math.round(pct)}% of ${cap}` : 'Capacity not set'}</span></div><div class="labs-occupancy-bar"><span style="width:${pct}%"></span></div><div class="labs-occupancy-caption">${count === null ? 'Waiting for Computer Vision people_count telemetry.' : `${cap ? `${Math.max(0, cap - count)} spaces available آ· ` : ''}Latest detected headcount, not daily entries.`} ${occ.row ? `Last detection ${age(field(occ.row, 'recordedAt', 'recorded_at', 'receivedAt'))}.` : ''}</div></div></section>
-      <section class="labs-detail-section"><h4><i data-lucide="cpu"></i>Devices <span style="margin-left:auto;color:#8296af;font-size:9px;font-weight:500">${onlineCount(devices)} online آ· ${devices.length} total</span></h4><div class="labs-device-list">${devices.length ? devices.map((d) => `<div class="labs-device-row"><div class="labs-device-info"><span class="labs-device-icon"><i data-lucide="${String(field(d, 'category') || '').toLowerCase() === 'actuator' ? 'toggle-right' : String(field(d, 'category') || '').toLowerCase() === 'camera' ? 'camera' : 'cpu'}"></i></span><div><strong>${esc(field(d, 'deviceName', 'name') || field(d, 'deviceCode'))}</strong><small>${esc(field(d, 'deviceCode') || '')} آ· ${esc(field(d, 'deviceType', 'category') || 'Device')}</small></div></div>${statusMarkup(deviceIsOnline(d) ? 'online' : String(field(d, 'status') || '').toLowerCase() === 'maintenance' ? 'warning' : 'offline')}</div>`).join('') : '<div class="labs-empty-inline">No devices are registered in this lab.</div>'}</div></section>
-      <section class="labs-detail-section"><h4><i data-lucide="bell-ring"></i>Open alerts <span style="margin-left:auto;color:#8296af;font-size:9px;font-weight:500">${alerts.length} active</span></h4><div class="labs-alert-list">${alerts.length ? alerts.slice(0, 5).map((a) => { const severity = String(field(a, 'severity') || 'info').toLowerCase(); return `<div class="labs-alert-row ${esc(severity)}"><div class="labs-alert-info"><span class="labs-alert-icon"><i data-lucide="${severity === 'critical' ? 'alert-octagon' : severity === 'warning' ? 'alert-triangle' : 'info'}"></i></span><div><strong>${esc(field(a, 'alertType', 'type') || 'Alert')}</strong><small>${esc(String(field(a, 'status') || 'open').toUpperCase())} آ· ${esc(age(field(a, 'createdAt', 'created_at')))}</small></div></div><span class="labs-alert-message">${esc(field(a, 'message') || '')}</span></div>`; }).join('') : '<div class="labs-alert-empty">No open alerts for this lab.</div>'}</div></section>
+      <section class="labs-detail-section"><h4><i data-lucide="users"></i>Room occupancy</h4><div class="labs-occupancy-box"><div class="labs-occupancy-head"><strong>${count === null ? 'No occupancy reading' : `${Math.round(count)} ${Math.round(count) === 1 ? 'person' : 'people'} detected`}</strong><span>${cap ? `${Math.round(pct)}% of ${cap}` : 'Capacity not set'}</span></div><div class="labs-occupancy-bar"><span style="width:${pct}%"></span></div><div class="labs-occupancy-caption">${count === null ? 'Waiting for Computer Vision people_count telemetry.' : `${cap ? `${Math.max(0, cap - count)} spaces available · ` : ''}Latest detected headcount, not daily entries.`} ${occ.row ? `Last detection ${age(field(occ.row, 'recordedAt', 'recorded_at', 'receivedAt'))}.` : ''}</div></div></section>
+      <section class="labs-detail-section"><h4><i data-lucide="cpu"></i>Devices <span style="margin-left:auto;color:#8296af;font-size:9px;font-weight:500">${onlineCount(devices)} online · ${devices.length} total</span></h4><div class="labs-device-list">${devices.length ? devices.map((d) => `<div class="labs-device-row"><div class="labs-device-info"><span class="labs-device-icon"><i data-lucide="${String(field(d, 'category') || '').toLowerCase() === 'actuator' ? 'toggle-right' : String(field(d, 'category') || '').toLowerCase() === 'camera' ? 'camera' : 'cpu'}"></i></span><div><strong>${esc(field(d, 'deviceName', 'name') || field(d, 'deviceCode'))}</strong><small>${esc(field(d, 'deviceCode') || '')} · ${esc(field(d, 'deviceType', 'category') || 'Device')}</small></div></div>${statusMarkup(deviceIsOnline(d) ? 'online' : String(field(d, 'status') || '').toLowerCase() === 'maintenance' ? 'warning' : 'offline')}</div>`).join('') : '<div class="labs-empty-inline">No devices are registered in this lab.</div>'}</div></section>
+      <section class="labs-detail-section"><h4><i data-lucide="bell-ring"></i>Open alerts <span style="margin-left:auto;color:#8296af;font-size:9px;font-weight:500">${alerts.length} active</span></h4><div class="labs-alert-list">${alerts.length ? alerts.slice(0, 5).map((a) => { const severity = String(field(a, 'severity') || 'info').toLowerCase(); return `<div class="labs-alert-row ${esc(severity)}"><div class="labs-alert-info"><span class="labs-alert-icon"><i data-lucide="${severity === 'critical' ? 'alert-octagon' : severity === 'warning' ? 'alert-triangle' : 'info'}"></i></span><div><strong>${esc(field(a, 'alertType', 'type') || 'Alert')}</strong><small>${esc(String(field(a, 'status') || 'open').toUpperCase())} · ${esc(age(field(a, 'createdAt', 'created_at')))}</small></div></div><span class="labs-alert-message">${esc(field(a, 'message') || '')}</span></div>`; }).join('') : '<div class="labs-alert-empty">No open alerts for this lab.</div>'}</div></section>
       <div class="labs-detail-actions" style="margin-top:16px"><a class="labs-small-link" href="alerts.html">View all alerts <i data-lucide="arrow-up-right"></i></a></div>
     </section>`;
     icons();
@@ -268,7 +268,7 @@
   async function loadData(showSpinner = false) {
     if (state.loading) return;
     state.loading = true;
-    if (showSpinner) $('#labs-grid').innerHTML = '<div class="labs-loading"><span class="labs-spinner"></span>Loading registered labsâ€¦</div>';
+    if (showSpinner) $('#labs-grid').innerHTML = '<div class="labs-loading"><span class="labs-spinner"></span>Loading registered labs…</div>';
     try {
       const [roomResponse, deviceResponse, telemetryResponse, alertResponse, healthResponse] = await Promise.all([
         api('/rooms'), api('/devices'), api('/telemetry/latest'), api('/alerts?limit=500'), api('/health').catch(() => null),

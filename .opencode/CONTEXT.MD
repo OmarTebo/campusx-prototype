@@ -1,90 +1,53 @@
 # CONTEXT.MD — Anti-Hallucination Reference (do not compact away)
 
+**Updated:** 2026-12-12  
+**Master Plan:** `.opencode/MASTER_PLAN.md` | **Progress Tracker:** `.opencode/MASTER_TODO.md`
+
+---
+
+## USER ENVIRONMENT & CONSTRAINTS (CRITICAL)
+- **Target OS / Arch:** x86_64 Windows Docker Desktop ONLY. RPi5 / ARM64 is permanently dropped.
+- **Database:** Containerized `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`) in `docker-compose.yml`. Encoding fix (Phase 0.2) already completed in another session.
+- **Bandwidth Rule:** Minimize internet downloads! Do NOT trigger unpinned `pip install` (especially `torch`/`ultralytics`/`opencv`), do NOT download PlatformIO in shell (`pio` is already installed in Windows user).
+- **Auth / Tooling State (verified 2026-12-12):**
+  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) currently has **NO `origin` git remote**.
+  - Submodule remotes:
+    - `CampusX_Backend_v2` → `https://github.com/yohana24/CampusX_Backend_v2.git`
+    - `CampusX-Firmware` → `https://github.com/CampusX-Alpha/CampusX-Firmware.git`
+    - `headcount` → `https://github.com/hanysalma311-ux/headcount.git`
+  - `gh auth status` failed (`OmarTebo` cached token invalid), though user reports a pushable git token and Docker Desktop connected to Docker Hub (via GitHub signup). Never read raw secret token files unless explicitly needed and requested.
+- **Hardware Policy:** Sensors (`DHT22`, `LDR`, `PIR`, `INMP441`, relay) exist physically but are unwired; simulated telemetry (`telem_smoke`, mock publishers) is sufficient.
+
+---
+
 ## ACTUAL FILE CONTENTS VERIFIED (do not assume — read before editing)
 
-### 1. `CampusX_Backend_v2/package.json` (dependencies)
-```json
-"dependencies": {
-    "dotenv": "^16.4.7",
-    "express": "^5.2.1",
-    "mqtt": "^5.16.1",
-    "tedious": "^11.6.0",        ← replaced msnodesqlv8
-    "mssql": "^11.0.1"
-}
-```
+1. **Compose & Dev/Prod Workflows (`docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.prod.yml`):**
+   - 7 services in `docker-compose.yml`: `mqtt` (`eclipse-mosquitto:2`), `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`), `mssql-init` (reuses `mssql/server:2022-latest`, runs `sqlcmd -b` over `sqlserver-init/01..07`), `backend` (`./CampusX_Backend_v2`), `cv-headcounter` (`./headcount`), `mqtt-bridge` (`./CampusX_Backend_v2/computer-vision`), `frontend` (`./frontend`).
+   - `docker-compose.dev.yml`: bind-mounts `backend/src`, `backend/scripts`, `frontend/`, `headcount/web_count1.py`, `mqtt_bridge.py`; backend uses Node `v18.20.8` `node --watch src/server.js` and publishes `3000:3000`.
+   - `docker-compose.prod.yml`: overrides images with `${IMAGE_REGISTRY:-ghcr.io/omartebo}/campusx-<svc>:${IMAGE_TAG:-latest}`.
+   - `.github/workflows/ci.yml`: runs `npm ci && npm run check:syntax`, validates both compose overlays, and pushes `linux/amd64` images to `ghcr.io` with GHA build cache.
 
-### 2. `CampusX_Backend_v2/src/db/sqlserver.js` (tedious rewrite)
-- Line 5: `const sql = require('mssql');` (NOT `mssql/msnodesqlv8`)
-- Config is a tedious object: `{ server, database, user, password, port: 1433, options: { encrypt, trustServerCertificate } }`
-- No ODBC connection string, no `Trusted_Connection`, no `odbcPart()`
-- `SQL_USERNAME` and `SQL_PASSWORD` are required via `requiredEnv()`
+2. **`sqlserver-init/` (01..07):**
+   - `01-create-database.sql` checks `IF DB_ID(N'CampusX') IS NULL` for `CREATE DATABASE`, then runs unconditional `CREATE TABLE` statements → **must ONLY run when `CampusX.dbo.Rooms` does not exist yet** (`mssql-init` enforces this).
+   - `02`..`07` (`02-seed-people-counter.sql`, `03-dashboard-accounts.sql`, `04-occupancy-automation.sql`, `05-add-requested-by.sql` [now has `USE CampusX;`], `06-seed-alert-rules.sql`, `07-seed-board3-lab-03.sql`) are idempotent.
 
-### 3. `CampusX_Backend_v2/src/config/env.js` (verified earlier)
-- `corsOrigins` default includes `http://localhost:5173` — compose overrides with `http://frontend:80`
-- `host` default `127.0.0.1` — compose overrides with `0.0.0.0`
+3. **`CampusX_Backend_v2/`:**
+   - `package.json`: `express ^5.2.1`, `mqtt ^5.16.1`, `tedious ^11.6.0`, `mssql ^11.0.1`, `dotenv ^16.4.7`. Production image runs `npm ci --omit=dev` (no `nodemon`), Node `v18.20.8` (`node --watch` available natively).
+   - `src/routes/api.js` **ALREADY has** `GET/POST/PATCH` for `/rooms`, `/node-types`, `/nodes`, `/device-types`, `/devices`, `/metrics`, `/device-capabilities`, `/alert-rules`, `/alerts`, `/commands`, `/states` (old docs claiming these didn't exist were wrong).
+   - `src/app.js` mounts `requireDashboardApi, apiKeyGuard` on all `/api/v1` (line 153) and `/api/v1/computer-vision` (line 151), including `/health`.
+   - Dual frontend drift: both `CampusX_Backend_v2/public/` and `frontend/` have uncommitted edits.
 
-### 4. `CampusX_Backend_v2/src/services/computerVisionManager.js` (rewritten)
-- No `child_process`, no PowerShell, no WMI, no `fs.existsSync` for `.ps1` scripts
-- `getStatus()` does HTTP GET to `http://${cameraHost}:${cameraPort}/json`
-- `start()`/`stop()` throw `CV_PLATFORM_UNSUPPORTED` (Docker manages CV containers)
+4. **CV Services:**
+   - `headcount/requirements.txt`: pinned exact versions (`Flask==3.1.3`, `numpy==2.4.6`, `opencv-python==4.14.0.94`, `python-dotenv==1.2.4`, `requests==2.34.2`, `torch==2.15.0`, `torchvision==0.29.2`, `ultralytics==8.4.216`, `ultralytics-platform==0.1.120`, `ultralytics-thop==2.2.5`). Cached image `campusx_prototype-cv-headcounter` is 10GB.
+   - `CampusX_Backend_v2/computer-vision/Dockerfile`: uses `requirements-bridge.txt` (`paho-mqtt==2.2.0`, `python-dotenv==1.2.4`) and copies `mqtt_bridge.py` → **205MB** (down from 9.76GB).
 
-### 5. `CampusX_Backend_v2/.env` (Docker-ready, but local defaults)
-- `HOST=127.0.0.1` (local); compose overrides to `0.0.0.0`
-- `SQL_SERVER=localhost` (local); compose overrides to `sqlserver`
-- `SQL_TRUSTED_CONNECTION=false`, `SQL_DRIVER=tedious`
-- `CORS_ORIGINS` includes `http://localhost:5173` (local); compose overrides
+5. **`.gitignore` & `.env.example`:**
+   - `.gitignore` now allows `!.env.example` and `!wifi_secrets.example.h` while ignoring `.env` and `wifi_secrets.h`.
 
-### 6. `headcount/web_count1.py` (edited)
-- `SOURCE = os.getenv("CV_SOURCE", "0")` — env-driven, default webcam
-- `read_frame()` handles both int (webcam) and URL (ESP-CAM HTTP)
-- `model` loaded inside `loop()` background thread (not module level)
-- `/json` returns `raw=state["count"]` (bridge expects `snapshot.get("raw")`)
-- `app.run(host="0.0.0.0", port=5000)` — binds all interfaces
+---
 
-### 7. `CampusX_Backend_v2/computer-vision/web_count_campusx.py` (edited)
-- `HOST = os.getenv("CV_WEB_HOST", "0.0.0.0").strip()` (was `127.0.0.1`)
-- `cap = cv2.VideoCapture(0)` (was `cv2.CAP_DSHOW` — Windows-only)
-- `/json` returns `{raw, infer_ms, ts}` — matches bridge
-
-### 8. `CampusX_Backend_v2/computer-vision/mqtt_bridge.py` (verified)
-- `CV_JSON_URL` default `http://127.0.0.1:5000/json` — compose overrides to `http://cv-headcounter:5000/json`
-- `MQTT_HOST` default `127.0.0.1` — compose overrides to `mqtt`
-- Reads `snapshot.get("raw")` — matches `web_count1.py` shape
-
-### 9. `espcam-firmware/src/main.cpp` (rewritten)
-- `WiFi.setHostname("esp-counter")` in `startSta()`
-- `startMdns()`: `MDNS.begin("esp-counter")` + `MDNS.addService("_http._tcp", "tcp", 80)`
-- `MDNS.update()` called in `loop()`
-- mDNS started after AP startup AND after STA reconnect
-- `/health` returns `"hostname":"esp-counter","mdns":"esp-counter.local"`
-- NVS (Preferences) stores WiFi credentials in namespace "wifi_config", keys "ssid"/"pass"
-- Captive portal `/wifi-config` (GET form, POST save + restart), `/wifi-reset` (POST clear + restart)
-- 4Hz background JPEG capture into `s_jpg_buf` (64KB scratch); `/jpg` serves buffer instantly
-- `WiFi.mode(WIFI_AP_STA)` — AP always on at 192.168.4.1 + STA to saved credentials
-
-### 10. `docker-compose.yml` (verified)
-- 6 services: mqtt, sqlserver, backend, cv-headcounter, mqtt-bridge, frontend
-- `cv-headcounter` has `extra_hosts: - "espcam:192.168.x.x"` — USER MUST REPLACE IP
-- `CV_SOURCE=http://espcam:80/jpg` — user must set to actual ESP-CAM IP or `http://esp-counter.local:80/jpg`
-- `backend` depends on `mqtt` + `sqlserver`; `mqtt-bridge` depends on `mqtt` + `cv-headcounter`
-- `sqlserver` mounts `./sqlserver-init` to `/docker-entrypoint-initdb.d`
-
-### 11. `sqlserver-init/` (verified)
-- `01-create-database.sql` — base schema with `dbo.Devices.DeviceCode`, `dbo.Metrics.people_count`
-- `02-seed-people-counter.sql` — seeds room lab-01, node node-lab-01, device people-counter-lab-01 (active)
-- `03-dashboard-accounts.sql` — DashboardAccounts table
-- `04-occupancy-automation.sql` — Occupancy_Automation_Settings table
-- `05-add-requested-by.sql` — Commands.RequestedBy column
-- `06-seed-alert-rules.sql` — default temperature alert rules
-
-## DO NOT ASSUME (verify before editing)
-
-| Assumption | Reality |
-|------------|---------|
-| mDNS resolves inside Docker containers | **NO** — Docker on Windows doesn't resolve `.local`; use `extra_hosts` or direct IP |
-| `espcam` is a Docker service | **NO** — it's physical hardware; `extra_hosts` maps name to its LAN IP |
-| `web_count1.py` returns `{count}` | **NO** — now returns `{raw}` to match bridge |
-| `msnodesqlv8` still in package.json | **NO** — replaced with `tedious` |
-| `computerVisionManager.js` spawns PowerShell | **NO** — HTTP health check only |
-| `CV_SOURCE` default works out of box | **NO** — user must set ESP-CAM IP or `esp-counter.local` |
-| `wifi_secrets.h` still has hardcoded SSID | **NO** — credentials now in NVS via `/wifi-config` captive portal |
+## DO NOT ASSUME
+- Do NOT assume `mcr.microsoft.com/mssql/server:2022-latest` auto-runs `/docker-entrypoint-initdb.d/*.sql` — it does not. Use an init container (`mssql-init`) reusing the same `mssql/server:2022-latest` image.
+- Do NOT assume mDNS (`.local`) resolves inside Docker containers on Windows — use `extra_hosts` or direct LAN IP for `espcam`.
+- Do NOT assume `CampusX_Backend_v2/src/routes/api.js` lacks provisioning routes — read before editing.

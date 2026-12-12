@@ -50,7 +50,7 @@
       },
     });
     const body = await response.json().catch(() => ({}));
-    if (response.status === 401) {
+    if (response.status === 401 && body?.error?.code === 'AUTH_REQUIRED') {
       location.replace(`/login.html?next=${encodeURIComponent(location.pathname + location.search)}`);
       throw new Error('Your session expired. Please sign in again.');
     }

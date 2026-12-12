@@ -230,10 +230,10 @@
        <span class="cv-manager-state is-checking" id="control-cv-manager-state" role="status" aria-live="polite">CHECKING</span>
       </div>
       <div class="cv-manager-status-grid">
-       <div class="cv-manager-status-item"><span>Camera service</span><strong id="control-cv-camera-state">Checkingâ€¦</strong></div>
-       <div class="cv-manager-status-item"><span>MQTT Bridge</span><strong id="control-cv-bridge-state">Checkingâ€¦</strong></div>
-       <div class="cv-manager-status-item"><span>Live camera count</span><strong id="control-cv-live-count">â€”</strong></div>
-       <div class="cv-manager-status-item"><span>YOLO inference</span><strong id="control-cv-inference">â€”</strong></div>
+       <div class="cv-manager-status-item"><span>Camera service</span><strong id="control-cv-camera-state">Checking…</strong></div>
+       <div class="cv-manager-status-item"><span>MQTT Bridge</span><strong id="control-cv-bridge-state">Checking…</strong></div>
+       <div class="cv-manager-status-item"><span>Live camera count</span><strong id="control-cv-live-count">—</strong></div>
+       <div class="cv-manager-status-item"><span>YOLO inference</span><strong id="control-cv-inference">—</strong></div>
       </div>
       <div class="cv-manager-actions">
        <button class="btn-primary-sm" id="control-cv-start" type="button"><i data-lucide="play"></i>Start Computer Vision</button>
@@ -251,24 +251,24 @@
        <div class="header-title-group">
         <i class="blue-text" data-lucide="users"></i>
         <div>
-         <h3>Computer Vision آ· Room Occupancy</h3>
+         <h3>Computer Vision · Room Occupancy</h3>
          <p>Latest detected people count and occupancy-based device automation</p>
         </div>
        </div>
-       <span class="pill-badge-blue cv-live-badge" id="control-cv-state">â—ڈ CHECKING CAMERA DATA</span>
+       <span class="pill-badge-blue cv-live-badge" id="control-cv-state">● CHECKING CAMERA DATA</span>
       </div>
       <div class="cv-occupancy-layout">
        <section class="cv-count-panel" aria-label="Current people count">
         <div class="cv-count-label"><i data-lucide="users"></i><span>PEOPLE DETECTED NOW</span></div>
-        <div class="headcount-num" id="control-current-count">â€”</div>
-        <div class="cv-count-caption">Latest camera detection آ· not daily entries</div>
+        <div class="headcount-num" id="control-current-count">—</div>
+        <div class="cv-count-caption">Latest camera detection · not daily entries</div>
         <div class="cv-count-footnote" id="control-occupancy-footer">Waiting for the first camera reading.</div>
        </section>
        <section class="cv-occupancy-details" aria-label="Occupancy details">
-        <div class="cv-info-tile"><span class="cv-tile-icon"><i data-lucide="map-pin"></i></span><div class="cv-tile-copy"><small>SELECTED ROOM</small><strong id="control-cv-room-code">â€”</strong><span id="control-cv-room-name">Room not selected</span></div></div>
+        <div class="cv-info-tile"><span class="cv-tile-icon"><i data-lucide="map-pin"></i></span><div class="cv-tile-copy"><small>SELECTED ROOM</small><strong id="control-cv-room-code">—</strong><span id="control-cv-room-name">Room not selected</span></div></div>
         <div class="cv-info-tile"><span class="cv-tile-icon"><i data-lucide="users-round"></i></span><div class="cv-tile-copy"><small>ROOM CAPACITY</small><strong id="control-capacity-label">Not configured</strong><span>Maximum people</span></div></div>
-        <div class="cv-info-tile"><span class="cv-tile-icon"><i data-lucide="chart-no-axes-column-increasing"></i></span><div class="cv-tile-copy"><small>CAPACITY USED</small><strong id="control-capacity-percent">â€”</strong><span>Based on configured room capacity</span></div></div>
-        <div class="cv-info-tile"><span class="cv-tile-icon"><i data-lucide="armchair"></i></span><div class="cv-tile-copy"><small>AVAILABLE PLACES</small><strong id="control-cv-remaining">â€”</strong><span>Calculated from latest count</span></div></div>
+        <div class="cv-info-tile"><span class="cv-tile-icon"><i data-lucide="chart-no-axes-column-increasing"></i></span><div class="cv-tile-copy"><small>CAPACITY USED</small><strong id="control-capacity-percent">—</strong><span>Based on configured room capacity</span></div></div>
+        <div class="cv-info-tile"><span class="cv-tile-icon"><i data-lucide="armchair"></i></span><div class="cv-tile-copy"><small>AVAILABLE PLACES</small><strong id="control-cv-remaining">—</strong><span>Calculated from latest count</span></div></div>
        </section>
       </div>
       <div class="cv-capacity-section">
@@ -278,7 +278,7 @@
       <div class="cv-card-footer">
        <div class="cv-source-meta">
         <span><i data-lucide="camera"></i><span id="control-cv-device-label">CV device</span></span>
-        <span><i data-lucide="clock-3"></i>Last reading: <strong id="control-cv-last-seen">â€”</strong></span>
+        <span><i data-lucide="clock-3"></i>Last reading: <strong id="control-cv-last-seen">—</strong></span>
        </div>
        <div class="cv-card-actions">
         <button class="btn-secondary-xs" id="control-set-capacity" type="button"><i data-lucide="sliders"></i>Set Capacity</button>
@@ -308,21 +308,21 @@
          <input id="control-occupancy-off-delay" type="number" min="5" max="3600" step="5" value="30">
         </label>
         <label class="cv-automation-field">Fan output device
-         <select id="control-occupancy-fan-device"><option value="">Loading actuator devicesâ€¦</option></select>
+         <select id="control-occupancy-fan-device"><option value="">Loading actuator devices…</option></select>
         </label>
         <label class="cv-automation-field">Light output device
-         <select id="control-occupancy-light-device"><option value="">Loading actuator devicesâ€¦</option></select>
+         <select id="control-occupancy-light-device"><option value="">Loading actuator devices…</option></select>
         </label>
        </div>
        <div class="cv-automation-output-states" aria-label="Confirmed actuator states stored in SQL Server">
-        <div class="cv-output-state"><span>Fan relay آ· server-confirmed state</span><strong id="control-occupancy-fan-state">â€”</strong></div>
-        <div class="cv-output-state"><span>Light relay آ· server-confirmed state</span><strong id="control-occupancy-light-state">â€”</strong></div>
+        <div class="cv-output-state"><span>Fan relay · server-confirmed state</span><strong id="control-occupancy-fan-state">—</strong></div>
+        <div class="cv-output-state"><span>Light relay · server-confirmed state</span><strong id="control-occupancy-light-state">—</strong></div>
        </div>
        <div class="cv-automation-actions">
         <label class="cv-automation-restore"><input id="control-occupancy-auto-restore" type="checkbox" checked> Turn devices ON again when people count rises above the threshold</label>
         <button class="cv-automation-save" id="control-occupancy-automation-save" type="button"><i data-lucide="save"></i>Save Automation</button>
        </div>
-       <p class="cv-automation-message" id="control-occupancy-auto-help">Rule: 3 people or fewer for 30 seconds â†’ OFF. More than 3 people â†’ ON when automatic restore is enabled. Automation starts disabled.</p>
+       <p class="cv-automation-message" id="control-occupancy-auto-help">Rule: 3 people or fewer for 30 seconds → OFF. More than 3 people → ON when automatic restore is enabled. Automation starts disabled.</p>
        <p class="cv-automation-message" id="control-occupancy-auto-last-action" aria-live="polite">No automation action has been recorded yet.</p>
       </section>
     </div>

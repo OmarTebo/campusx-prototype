@@ -263,7 +263,7 @@ IF NOT EXISTS (SELECT 1 FROM dbo.Device_Types WHERE TypeName = N'Relay')
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'temperature')
     INSERT INTO dbo.Metrics(MetricCode, DisplayName, DefaultUnit, DataType)
-    VALUES (N'temperature', N'Temperature', N'°C', N'numeric');
+    VALUES (N'temperature', N'Temperature', NCHAR(176) + N'C', N'numeric');
 
 IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'humidity')
     INSERT INTO dbo.Metrics(MetricCode, DisplayName, DefaultUnit, DataType)
@@ -284,6 +284,22 @@ IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'smoke')
 IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'light_intensity')
     INSERT INTO dbo.Metrics(MetricCode, DisplayName, DefaultUnit, DataType)
     VALUES (N'light_intensity', N'Light Intensity', N'lux', N'numeric');
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'motion')
+    INSERT INTO dbo.Metrics(MetricCode, DisplayName, DefaultUnit, DataType)
+    VALUES (N'motion', N'Motion State', NULL, N'boolean');
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'noise_db_avg')
+    INSERT INTO dbo.Metrics(MetricCode, DisplayName, DefaultUnit, DataType)
+    VALUES (N'noise_db_avg', N'Noise Level (Average)', N'dB', N'numeric');
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'noise_db_peak')
+    INSERT INTO dbo.Metrics(MetricCode, DisplayName, DefaultUnit, DataType)
+    VALUES (N'noise_db_peak', N'Noise Level (Peak)', N'dB', N'numeric');
+
+IF NOT EXISTS (SELECT 1 FROM dbo.Metrics WHERE MetricCode = N'fan_state')
+    INSERT INTO dbo.Metrics(MetricCode, DisplayName, DefaultUnit, DataType)
+    VALUES (N'fan_state', N'Exhaust Fan State', NULL, N'boolean');
 
 PRINT 'CampusX schema created successfully (or was already present).';
 GO

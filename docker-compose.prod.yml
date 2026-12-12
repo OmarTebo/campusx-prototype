@@ -1,0 +1,18 @@
+# Production / Teammate overlay: pulls pre-built images from GHCR (or Docker Hub)
+# so teammates never run local docker builds or pip/npm installs.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+
+services:
+  backend:
+    image: ${IMAGE_REGISTRY:-ghcr.io/omartebo}/campusx-backend:${IMAGE_TAG:-latest}
+
+  frontend:
+    image: ${IMAGE_REGISTRY:-ghcr.io/omartebo}/campusx-frontend:${IMAGE_TAG:-latest}
+
+  cv-headcounter:
+    image: ${IMAGE_REGISTRY:-ghcr.io/omartebo}/campusx-cv-headcounter:${IMAGE_TAG:-latest}
+
+  mqtt-bridge:
+    image: ${IMAGE_REGISTRY:-ghcr.io/omartebo}/campusx-mqtt-bridge:${IMAGE_TAG:-latest}

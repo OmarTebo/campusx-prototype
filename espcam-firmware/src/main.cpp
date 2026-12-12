@@ -22,6 +22,7 @@
 #include <DNSServer.h>
 #include <Preferences.h>
 #include "esp_camera.h"
+#include "esp_log.h"
 #include "camera_pins.h"
 
 // mDNS hostname — the camera advertises itself as esp-counter.local on the LAN.
@@ -63,23 +64,25 @@ static uint32_t s_push_ok_count = 0;
 static bool s_last_push_ok = false;
 
 // ------------------------------------------------------------------
-// Frame buffer for 4Hz streaming.
+// Frame buffer for 2Hz streaming (PSRAM-first, safe DRAM fallback).
 // ------------------------------------------------------------------
-static const uint8_t JPG_QUALITY = 60;   // 60 ~= 20-35KB @240x240, fits DRAM heap
 static framesize_t BOOT_FRAMESIZE = FRAMESIZE_240X240;
-#define JPG_BUF_SIZE (64 * 1024)
 static uint8_t* s_jpg_buf = nullptr;
+static size_t s_jpg_buf_size = 0;
+static uint8_t s_jpg_quality = 50;
 static size_t s_jpg_len = 0;
 static volatile bool s_jpg_ready = false;
 static unsigned long s_last_capture = 0;
-static const unsigned long CAPTURE_INTERVAL_MS = 250; // 4 Hz
+static const unsigned long CAPTURE_INTERVAL_MS = 500; // 2 Hz (matches PUSH_INTERVAL_MS)
+static bool s_ap_active = false;
+static bool s_has_saved_creds = false;
 
 // ------------------------------------------------------------------
 // Camera + JPEG helpers.
 // ------------------------------------------------------------------
 
 static size_t jpg_chunk_cb(void* /*arg*/, size_t index, const void* data, size_t len) {
-  if (!s_jpg_buf || index + len > JPG_BUF_SIZE) return 0;
+  if (!s_jpg_buf || index + len > s_jpg_buf_size) return 0;
   memcpy(s_jpg_buf + index, data, len);
   s_jpg_len = index + len;
   return len;
@@ -95,7 +98,7 @@ static bool captureJpegToBuffer() {
   const int fbHeight = fb->height;
   const pixformat_t fbFormat = fb->format;
   s_jpg_len = 0;
-  bool ok = frame2jpg_cb(fb, JPG_QUALITY, jpg_chunk_cb, nullptr);
+  bool ok = frame2jpg_cb(fb, s_jpg_quality, jpg_chunk_cb, nullptr);
   esp_camera_fb_return(fb);
   s_jpg_ready = ok && s_jpg_len > 0;
   if (!s_jpg_ready) {
@@ -185,14 +188,19 @@ static bool initCamera() {
   config.pin_sccb_scl = SIOC_GPIO_NUM;
   config.pin_pwdn = PWDN_GPIO_NUM;
   config.pin_reset = RESET_GPIO_NUM;
-  config.xclk_freq_hz = XCLK_FREQ_HZ;
+  const bool hasPsram = psramFound();
+  // Suppress cam_hal/camera ESP_LOG* calls: prebuilt IDF cam_task has a 2KB stack and
+  // vprintf() inside __wrap_esp_log_write overflows its stack canary on any log line.
+  esp_log_level_set("cam_hal", ESP_LOG_NONE);
+  esp_log_level_set("camera", ESP_LOG_NONE);
+  config.xclk_freq_hz = hasPsram ? 10000000 : XCLK_FREQ_HZ;
   // GC2145 has no JPEG encoder: capture RGB565, encode to JPEG per-request via frame2jpg().
   config.pixel_format = PIXFORMAT_RGB565;
   config.frame_size = BOOT_FRAMESIZE;
   config.jpeg_quality = 12;  // unused for RGB565, kept for API compat
-  config.fb_count = 1;       // 1 is enough; saves DRAM
-  config.fb_location = CAMERA_FB_IN_DRAM;
-  config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+  config.fb_count = hasPsram ? 2 : 1;
+  config.fb_location = hasPsram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  config.grab_mode = hasPsram ? CAMERA_GRAB_LATEST : CAMERA_GRAB_WHEN_EMPTY;
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
@@ -211,7 +219,8 @@ static bool initCamera() {
     s->set_ae_level(s, 1);
     s->set_aec_value(s, 300);
   }
-  Serial.println("[eye] camera init OK (RGB565, soft-JPEG, 4Hz buffer)");
+  Serial.printf("[eye] camera init OK (RGB565, soft-JPEG, 2Hz buffer, fb=%s)\n",
+                hasPsram ? "PSRAMx2" : "DRAMx1");
   return true;
 }
 
@@ -278,7 +287,7 @@ static void startMdns() {
   }
 }
 
-static void startSta(const String& ssid, const String& pass) {
+static bool startSta(const String& ssid, const String& pass) {
   WiFi.setHostname(MDNS_HOSTNAME);
   WiFi.setSleep(false);
   WiFi.begin(ssid.c_str(), pass.c_str());
@@ -292,10 +301,10 @@ static void startSta(const String& ssid, const String& pass) {
   if (WiFi.status() == WL_CONNECTED) {
     Serial.printf("[eye] STA OK ip=%s rssi=%d hostname=%s\n",
                   WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.getHostname());
-    startMdns();
-  } else {
-    Serial.println("[eye] STA FAILED (will retry in loop)");
+    return true;
   }
+  Serial.println("[eye] STA FAILED (will start fallback AP + retry in loop)");
+  return false;
 }
 
 // ------------------------------------------------------------------
@@ -310,10 +319,10 @@ static void handleRoot() {
   snprintf(html, sizeof(html),
     "<html><head><title>esp-counter Eye</title><meta name='viewport' content='width=device-width,initial-scale=1'></head><body>"
     "<h1>esp-counter Eye (Hiwonder ESP32-S3 + GC2145)</h1>"
-    "<p>AP: %s | AP IP: 192.168.4.1 | STA: %s %s</p>"
-    "<p>uptime=%lus free=%u</p>"
+    "<p>AP: %s | STA: %s %s</p>"
+    "<p>uptime=%lus free=%u psram=%u</p>"
     "<ul>"
-    "<li><a href='/jpg'>/jpg</a> single JPEG from 4Hz buffer</li>"
+    "<li><a href='/jpg'>/jpg</a> single JPEG from 2Hz buffer</li>"
     "<li><a href='/stream'>/stream</a> MJPEG debug (~5FPS)</li>"
     "<li><a href='/tune'>/tune</a> live sensor tune</li>"
     "<li><a href='/health'>/health</a> JSON status</li>"
@@ -321,11 +330,12 @@ static void handleRoot() {
     "</ul>"
     "<img src='/jpg' width='320'/>"
     "</body></html>",
-    apSsid.c_str(),
+    s_ap_active ? (apSsid + " (192.168.4.1)").c_str() : "off (STA-only)",
     staIp.c_str(),
     staConnected ? "(connected)" : "(not connected)",
     (unsigned long)(millis() / 1000),
-    (unsigned)ESP.getFreeHeap());
+    (unsigned)ESP.getFreeHeap(),
+    (unsigned)ESP.getPsramSize());
   server.send(200, "text/html", html);
 }
 
@@ -364,11 +374,12 @@ static void handleHealth() {
   bool staConnected = (WiFi.status() == WL_CONNECTED);
   char js[576];
   snprintf(js, sizeof(js),
-    "{\"ok\":true,\"hostname\":\"%s\",\"mdns\":\"%s.local\",\"ap_ssid\":\"%s\",\"ap_ip\":\"192.168.4.1\","
+    "{\"ok\":true,\"hostname\":\"%s\",\"mdns\":\"%s.local\",\"ap_active\":%s,\"ap_ssid\":\"%s\",\"ap_ip\":\"192.168.4.1\","
     "\"sta_ip\":\"%s\",\"sta_connected\":%s,\"rssi\":%d,\"uptime_s\":%lu,"
     "\"free_heap\":%u,\"psram\":%u,\"jpg_ready\":%s,\"jpg_len\":%u,"
     "\"server_host\":\"%s\",\"server_port\":%u,\"push_ok\":%s,\"push_count\":%lu}",
     MDNS_HOSTNAME, MDNS_HOSTNAME,
+    s_ap_active ? "true" : "false",
     apSsid.c_str(),
     staIp.c_str(),
     staConnected ? "true" : "false",
@@ -509,41 +520,41 @@ void setup() {
   Serial.printf("[eye] psram=%u flash=%u\n", ESP.getPsramSize(), ESP.getFlashChipSize());
   if (LED_GPIO_NUM >= 0) { pinMode(LED_GPIO_NUM, OUTPUT); digitalWrite(LED_GPIO_NUM, LOW); }
 
-  if (!initCamera()) {
-    Serial.println("[eye] camera init failed, retry in 3s");
-    delay(3000);
-    ESP.restart();
-  }
-
-  // Grab JPEG scratch NOW while heap is still whole.
-  s_jpg_buf = (uint8_t*)malloc(JPG_BUF_SIZE);
+  // 1. Grab JPEG scratch FIRST while heap is whole (before WiFi/camera HAL allocations).
+  const bool hasPsram = psramFound();
+  s_jpg_buf_size = hasPsram ? (64 * 1024) : (32 * 1024);
+  s_jpg_quality = hasPsram ? 60 : 50;
+  s_jpg_buf = (uint8_t*)(hasPsram ? ps_malloc(s_jpg_buf_size) : malloc(s_jpg_buf_size));
   if (!s_jpg_buf) Serial.println("[eye] WARN no jpg scratch (captures will 503)");
-  else Serial.printf("[eye] jpg scratch %uB heap=%u\n", JPG_BUF_SIZE, (unsigned)ESP.getFreeHeap());
+  else Serial.printf("[eye] jpg scratch %uB (%s, q=%u) heap=%u\n",
+                     (unsigned)s_jpg_buf_size, hasPsram ? "PSRAM" : "DRAM",
+                     (unsigned)s_jpg_quality, (unsigned)ESP.getFreeHeap());
 
-  // Always start AP (config portal) at 192.168.4.1.
-  WiFi.mode(WIFI_AP_STA);
-  startAp();
-
-  // mDNS works on the AP interface too — devices joining the AP can resolve
-  // esp-counter.local to reach the camera's config portal.
-  startMdns();
-
-  // Try STA + CV push target from NVS (if any).
+  // 2. Bring up WiFi (STA-only if creds succeed; fallback SoftAP + DNS only if needed).
   String ssid, pass;
-  if (readWifiCredentials(ssid, pass, s_srv_host, s_srv_port)) {
+  s_has_saved_creds = readWifiCredentials(ssid, pass, s_srv_host, s_srv_port);
+  bool staOk = false;
+  if (s_has_saved_creds) {
     if (s_srv_host.length() > 0) {
       Serial.printf("[eye] CV push target: http://%s:%u/ingest\n", s_srv_host.c_str(), (unsigned)s_srv_port);
     }
-    startSta(ssid, pass);
+    WiFi.mode(WIFI_STA);
+    staOk = startSta(ssid, pass);
   } else {
-    Serial.println("[eye] No saved WiFi credentials — AP-only mode until /wifi-config is used.");
+    Serial.println("[eye] No saved WiFi credentials — starting AP config portal.");
   }
 
-  // DNS captive portal: redirect all DNS queries to AP IP.
-  dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
-  dnsServer.start(53, "*", AP_IP);
+  if (!s_has_saved_creds || !staOk) {
+    WiFi.mode(s_has_saved_creds ? WIFI_AP_STA : WIFI_AP);
+    startAp();
+    dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+    dnsServer.start(53, "*", AP_IP);
+    s_ap_active = true;
+  }
 
-  // Route registration.
+  startMdns();
+
+  // Route registration (always reachable on STA IP or fallback AP IP).
   server.on("/", handleRoot);
   server.on("/jpg", handleJpg);
   server.on("/stream", handleStream);
@@ -554,29 +565,37 @@ void setup() {
   server.on("/wifi-reset", HTTP_POST, handleWifiReset);
   server.begin();
 
-  Serial.printf("[eye] READY. AP=%s (192.168.4.1) | poll http://192.168.4.1/jpg\n", buildApSsid().c_str());
+  // 3. Init camera AFTER WiFi so VSYNC frames don't overflow during STA connect wait.
+  if (!initCamera()) {
+    Serial.println("[eye] camera init failed, retry in 3s");
+    delay(3000);
+    ESP.restart();
+  }
+
+  Serial.printf("[eye] READY. mode=%s ip=%s heap=%u\n",
+                s_ap_active ? (s_has_saved_creds ? "AP_STA" : "AP") : "STA",
+                (WiFi.status() == WL_CONNECTED ? WiFi.localIP() : WiFi.softAPIP()).toString().c_str(),
+                (unsigned)ESP.getFreeHeap());
 }
 
 void loop() {
-  // DNS captive portal processing (must be called frequently).
-  dnsServer.processNextRequest();
+  // DNS captive portal processing (only when fallback AP is active).
+  if (s_ap_active) {
+    dnsServer.processNextRequest();
+  }
   server.handleClient();
 
-  // Background 4Hz frame capture into buffer + 2Hz outbound push to CV server (if configured).
+  // Background 2Hz frame capture into buffer + 2Hz outbound push to CV server (if configured).
   backgroundCapture();
   backgroundPush();
 
-  // STA reconnect guard: if we have saved creds but STA is down, retry.
-  if (WiFi.getMode() == WIFI_AP_STA && WiFi.status() != WL_CONNECTED) {
-    String ssid, pass, srvHost;
-    uint16_t srvPort = 5000;
-    if (readWifiCredentials(ssid, pass, srvHost, srvPort) && ssid.length() > 0) {
-      static unsigned long lastStaRetry = 0;
-      if (millis() - lastStaRetry > 10000) {
-        lastStaRetry = millis();
-        Serial.println("[eye] STA retry...");
-        WiFi.reconnect();
-      }
+  // STA reconnect guard: if saved creds exist and STA is down, retry every 10s.
+  if (s_has_saved_creds && WiFi.status() != WL_CONNECTED) {
+    static unsigned long lastStaRetry = 0;
+    if (millis() - lastStaRetry > 10000) {
+      lastStaRetry = millis();
+      Serial.println("[eye] STA retry...");
+      WiFi.reconnect();
     }
   }
   delay(10);

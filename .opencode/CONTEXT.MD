@@ -1,6 +1,6 @@
 # CONTEXT.MD — Anti-Hallucination Reference (do not compact away)
 
-**Updated:** 2026-12-12  
+**Updated:** 2026-12-13  
 **Master Plan:** `.opencode/MASTER_PLAN.md` | **Progress Tracker:** `.opencode/MASTER_TODO.md`
 
 ---
@@ -10,7 +10,7 @@
 - **Database:** Containerized `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`) in `docker-compose.yml`. Encoding fix (Phase 0.2) already completed in another session.
 - **Bandwidth Rule:** Minimize internet downloads! Do NOT trigger unpinned `pip install` (especially `torch`/`ultralytics`/`opencv`), do NOT download PlatformIO in shell (`pio` is already installed in Windows user).
 - **Auth / Tooling State (verified 2026-12-13):**
-  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) is on branch **`main`** (left `rpi5-port-option-c`) with `origin = https://github.com/OmarTebo/campusx-prototype.git` (currently empty `PRIVATE` repo on GitHub).
+  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) is on branch **`main`** (left `rpi5-port-option-c`) with `origin = https://github.com/OmarTebo/campusx-prototype.git` (`PRIVATE` GitHub repo, active and CI-verified).
   - `gh` CLI is logged in as `OmarTebo` (keyring token from `C:\Users\Om4ri\github-token.txt`; repo access works, `user/packages` returned 403).
   - Docker Hub (`https://index.docker.io/v1/`) is logged in as **`omartebo`**; tested `docker push` / `docker pull` with `omartebo/campusx-frontend:latest`.
   - **Monorepo Layout (verified 2026-12-13):** `CampusX_Backend_v2/`, `CampusX-Firmware/`, and `headcount/` are now regular tracked directories inside the root `campusx_prototype` monorepo (their old nested `.git` directories were backed up to `scratch/submodule-git-backups/`). One `git clone` gets all services.
@@ -42,7 +42,10 @@
 
 4. **CV Services:**
    - `headcount/requirements.txt` & `headcount/Dockerfile`: CPU-only `torch==2.14.1+cpu`, `torchvision==0.29.1+cpu`, `opencv-python-headless==4.14.0.94`, `lap==0.5.14`, `Flask==3.1.3`, `numpy==2.4.6`, `python-dotenv==1.2.4`, `requests==2.34.2`, `ultralytics==8.4.216`, `ultralytics-platform==0.1.120`, `ultralytics-thop==2.2.5`, plus Docker build-time sanity check (`Sanity OK: 2.14.1+cpu 0.29.1+cpu 4.14.0 8.4.216 0.5.14` verified in CI run `49037512998` / job `150835909978`, 2m38s, digest `sha256:13e676996b183408ae75a6d119c8491d9410836bd2b88ea1ae57c45850bc9cb4`); `web_count1.py` uses `CV_IMGSZ` env var (default `320`) and accepts `POST /ingest` frames (Option A push) with fallback to `CV_SOURCE` pull.
-   - `espcam-firmware/src/main.cpp`: patched 7 compile/runtime bugs + added **Option A outbound push** (`srv_host`, `srv_port` in NVS `wifi_config` & `/wifi-config`, 2 Hz `POST /ingest`, `/health` push fields). Local bench ESP-CAM confirmed at `192.168.100.29` (overridden in gitignored `.env`).
+   - `espcam-firmware/` (`platformio.ini` + `src/main.cpp`):
+     - `platformio.ini`: `board_build.psram_type = opi`, `board_build.flash_mode = dio`, `board_build.arduino.memory_type = dio_opi`, `-DBOARD_HAS_PSRAM`.
+     - `src/main.cpp`: PSRAM-first (`64KB` `ps_malloc`, `q=60`, `fb=PSRAMx2`, `CAMERA_GRAB_LATEST`, `10MHz` XCLK) with safe `psram=0` DRAM fallback (`32KB` `malloc`, `q=50`, `fb=DRAMx1`), STA-only mode unless fallback AP needed (`ap_active=false`), Wi-Fi setup before `initCamera()`, `esp_log_level_set("cam_hal"|"camera", ESP_LOG_NONE)` (prevents 2 KB `cam_task` stack canary panic in prebuilt IDF), 2 Hz capture + Option A 2 Hz `POST /ingest` push.
+     - Verified live on `COM19` (MAC `d8:3b:da:a9:9c:d8`, `192.168.100.29`): `psram=8386279`, `free_heap=227972..242516`, `sensor PID=0x2145`, `fb=PSRAMx2`, zero `EV-VSYNC-OVF` / panics, `POST /ingest` HTTP 200 live to `192.168.100.115:5000`.
    - `CampusX_Backend_v2/computer-vision/Dockerfile`: uses `requirements-bridge.txt` (`paho-mqtt==2.2.0`, `python-dotenv==1.2.4`) and copies `mqtt_bridge.py` → **205MB** (down from 9.76GB).
 
 5. **`.gitignore` & `.env.example`:**

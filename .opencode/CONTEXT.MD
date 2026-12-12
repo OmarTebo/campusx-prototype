@@ -28,7 +28,7 @@
    - 7 services in `docker-compose.yml`: `mqtt` (`eclipse-mosquitto:2`), `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`), `mssql-init` (reuses `mssql/server:2022-latest`, runs `sqlcmd -b` over `sqlserver-init/01..07`), `backend` (`./CampusX_Backend_v2`), `cv-headcounter` (`./headcount`), `mqtt-bridge` (`./CampusX_Backend_v2/computer-vision`), `frontend` (`./frontend`).
    - `docker-compose.dev.yml`: bind-mounts `backend/src`, `backend/scripts`, `frontend/`, `headcount/web_count1.py`, `mqtt_bridge.py`; backend uses `node scripts/dev-watch.js` (zero-dep polling watcher — `node --watch` failed over Windows Docker bind mounts) and publishes `3000:3000`.
    - `docker-compose.prod.yml`: overrides images with `${IMAGE_REGISTRY:-omartebo}/campusx-<svc>:${IMAGE_TAG:-latest}` (Docker Hub default; supports `ghcr.io/omartebo`).
-   - `.github/workflows/ci.yml`: runs `npm ci && npm run check:syntax`, validates both compose overlays, and pushes `linux/amd64` images to `ghcr.io` with GHA build cache.
+   - `.github/workflows/ci.yml`: runs `npm ci && npm run check:syntax`, validates both compose overlays, and pushes `linux/amd64` images to `ghcr.io` with GHA build cache (verified green on run `49033342064`: all 5 jobs passed, `cv-headcounter` 10m2s first build now cached).
 
 2. **`sqlserver-init/` (01..07):**
    - `01-create-database.sql` checks `IF DB_ID(N'CampusX') IS NULL` for `CREATE DATABASE`, then runs unconditional `CREATE TABLE` statements → **must ONLY run when `CampusX.dbo.Rooms` does not exist yet** (`mssql-init` enforces this).
@@ -41,7 +41,7 @@
    - Dual frontend drift: both `CampusX_Backend_v2/public/` and `frontend/` have uncommitted edits.
 
 4. **CV Services:**
-   - `headcount/requirements.txt`: pinned exact versions (`Flask==3.1.3`, `numpy==2.4.6`, `opencv-python==4.14.0.94`, `python-dotenv==1.2.4`, `requests==2.34.2`, `torch==2.15.0`, `torchvision==0.29.2`, `ultralytics==8.4.216`, `ultralytics-platform==0.1.120`, `ultralytics-thop==2.2.5`). Cached image `campusx_prototype-cv-headcounter` is 10GB.
+   - `headcount/requirements.txt` & `headcount/Dockerfile`: CPU-only `torch==2.14.1+cpu`, `torchvision==0.29.1+cpu`, `opencv-python-headless==4.14.0.94`, `lap==0.5.14`, `Flask==3.1.3`, `numpy==2.4.6`, `python-dotenv==1.2.4`, `requests==2.34.2`, `ultralytics==8.4.216`, `ultralytics-platform==0.1.120`, `ultralytics-thop==2.2.5`, plus Docker build-time sanity check; `web_count1.py` uses `CV_IMGSZ` env var (default `320`).
    - `CampusX_Backend_v2/computer-vision/Dockerfile`: uses `requirements-bridge.txt` (`paho-mqtt==2.2.0`, `python-dotenv==1.2.4`) and copies `mqtt_bridge.py` → **205MB** (down from 9.76GB).
 
 5. **`.gitignore` & `.env.example`:**

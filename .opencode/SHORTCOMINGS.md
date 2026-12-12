@@ -1,87 +1,33 @@
-# CampusX Code Shortcomings Analysis
+# CampusX Verified Code Shortcomings (Stage 2 Audit)
 
-**Source:** Live observation of running system + source review  
-**Date:** 2026-12-12
-
----
-
-## 1. Frontend — Corrupted Readings (Critical)
-**Symptom:** Labs page shows `آ` for temperature, `â€” ` for other metrics  
-**Image evidence:** `image.png` (attached to conversation)
-
-**Likely causes:**
-- SQL Server stores strings as UTF-16 (Windows default), Node.js `tedious` driver may not convert to UTF-8 properly
-- Frontend fetch/JSON.parse assumes UTF-8 but receives Windows-1252 or raw bytes
-- Backend emits raw SQL strings without encoding normalization
-- Frontend HTML may lack `<meta charset="utf-8">`
-
-**Fix needed:** Force UTF-8 at SQL connection, HTTP response, and frontend parse boundaries.
+**Date:** 2026-12-13  
+**Note:** Replaces earlier unverified assumptions. Every item below was verified directly in source files.
 
 ---
 
-## 2. Backend — Manual SQL for Device Registration (Critical)
-**Symptom:** User must run `sqlcmd` or SSMS to add `esp32-lab-03` / `node-lab-03`  
-**Files affected:** `sqlserver-init/07-seed-board3-lab-03.sql` was created manually
+## 1. Dual Frontend Copy Drift (`frontend/` vs `CampusX_Backend_v2/public/`) — Medium
+- `frontend/labs.js`, `frontend/login.js`, and `frontend/settings-account.js` contain newer auth/nginx fixes (`AUTH_REQUIRED` code check, `/index.html` redirect) that `CampusX_Backend_v2/public/` lacks.
+- **Action:** Treat `frontend/` as the single canonical debug UI; stop maintaining `CampusX_Backend_v2/public/` separately (or sync/deprecate it).
 
-**Missing API endpoints:**
-- `POST /api/v1/devices` — no device registration via HTTP
-- `POST /api/v1/nodes` — no node registration via HTTP  
-- `POST /api/v1/rooms` — no room registration via HTTP
-- `POST /api/v1/metrics` — no metric registration via HTTP
-- `POST /api/v1/device-capabilities` — no capability linking via HTTP
+## 2. Telemetry Batch All-or-Nothing Rollback (`telemetryService.js`) — High
+- In `CampusX_Backend_v2/src/services/telemetryService.js`, `prepareStoredValue()` and missing-metric checks throw inside the single batch `sql.Transaction`.
+- If one sensor in a 7-metric batch sends `NaN`/`null` or an unregistered metric, **all** valid readings in that message are rolled back.
+- **Action:** Validate/skip invalid individual readings (log + track `skippedReadings`) instead of aborting valid siblings, or document strict-batch vs partial-save behavior.
 
-**Result:** API availability near zero for operational tasks. User correctly identifies this as bad design, not security.
+## 3. Provisioning Ergonomics (`routes/api.js`) — Medium
+- `POST/GET/PATCH` endpoints for `/rooms`, `/nodes`, `/devices`, `/metrics`, and `/device-capabilities` **already exist** (earlier docs claiming they were missing were false).
+- However, `POST /nodes` requires integer `roomId` + `nodeTypeId`, and `POST /devices` requires integer `nodeId` + `deviceTypeId`. Accepting optional code/name lookups (`roomCode`, `nodeCode`, `nodeType`, `deviceType`) eliminates multi-step lookups.
 
----
+## 4. Auth & Capability Policy Coupling (`app.js`, `security.js`, `dashboardAuth.js`) — Medium
+- Route protection (`requireDashboardApi`, `apiKeyGuard`, `requireAdminApi`) is wired across `app.js` and individual routers rather than isolated in a single policy module.
+- **Action:** Isolate into a central auth/capability policy module (Stage 3.1) so auth rules can be changed easily later.
 
-## 3. Backend — No Database Container (Critical)
-**Symptom:** Windows deployment requires external SQL Server at `192.168.100.115:1433`  
-**User complaint:** RPi5 is ARM (no mssql image), but Windows host is x86_64 — mssql container should be included
+## 5. Firmware Buffer & Pointer Bugs — Medium
+- `CampusX-Firmware/board3/src/tests/telem_smoke.cpp`: `char payload[512]` is tight for 7 readings (whereas `MqttV2` sets buffer size to `1024`), and `unit_common.cpp` can return `used == bufLen`, causing `payload[used] = '\0'` out-of-bounds write.
+- `espcam-firmware/src/main.cpp` (lines 86–90): accesses `fb->width`, `fb->height`, `fb->format` **after** `esp_camera_fb_return(fb)` on JPEG encode failure (use-after-return).
+- `CampusX-Firmware/board3/src/mqtt_v2.cpp`: `_on_message` parses JSON via `strstr` instead of `ArduinoJson` (already declared in `platformio.ini`).
 
-**Files affected:** `docker-compose.yml` — has `mqtt`, `backend`, `frontend`, `cv-headcounter`, `mqtt-bridge` but NO `mssql`
-
----
-
-## 4. Backend — No CI/CD (High)
-**Symptom:** Any change requires `docker compose up -d --build` (full rebuild)  
-**Missing:**
-- GitHub Actions / GitLab CI workflow
-- Docker layer caching
-- Volume mounts for hot reload in dev
-- Automated testing
-
----
-
-## 5. Frontend — Skeleton Widget System (High)
-**Symptom:** Limited widgets, only temperature/humidity display properly  
-**Missing:**
-- Widget registry / engine (like Blynk)
-- Custom metric display components
-- Drag-drop or JSON dashboard layout
-- Per-metric unit formatting (°C, %, dB, lux, boolean)
-
----
-
-## 6. Firmware — Smoke Test Uses Fake Values (Medium)
-**Symptom:** `telem_smoke` publishes simulated data, no real sensors  
-**Not yet tested:** DHT22, LDR, PIR, INMP441, fan relay bidirectional MQTT
-
-**Files affected:** `CampusX-Firmware/board3/src/tests/telem_smoke.cpp` — all values hardcoded/drifted
-
----
-
-## 7. General — No Use Case Coverage (High)
-**Missing user stories:**
-- Occupancy detector / people counting (Board 2)
-- Fan control from dashboard (set_state → relay)
-- Alert rules (threshold-based)
-- Device provisioning UI
-- Metric registration UI
-
----
-
-## 8. Encoding / Character Set (Systemic)
-**Affects:** All text between ESP32 → MQTT → Node.js → SQL → Frontend  
-**Risk:** Mojibake on any non-ASCII character, degree symbol (°), etc.
-
-**Temperature shows `آ`** — this is likely a degree symbol `°` (U+00B0) misinterpreted through Windows-1252 → UTF-8 double-encoding or similar.
+## 6. Unfinished Use Cases & Deferred Grand Remake — Planned
+- **People counting / occupancy (Stage 4.1):** `cv-headcounter` (`CV_SOURCE=0` in compose) has no camera stream configured yet on Docker Desktop; needs test stream or physical `espcam` IP to verify full `ESP-CAM -> headcount -> mqtt-bridge -> backend -> SQL -> SSE` flow.
+- **Fan control (Stage 4.2):** `board3` `telem_smoke` toggles a fake boolean, and `telem_fan_cmd` / real relay control need end-to-end command-response verification.
+- **Frontend widget engine + Alert rules UI (Stage 5):** Deferred until backend/use-cases are solid; current `frontend/` remains a debug UI.

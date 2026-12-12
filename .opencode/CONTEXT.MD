@@ -9,13 +9,15 @@
 - **Target OS / Arch:** x86_64 Windows Docker Desktop ONLY. RPi5 / ARM64 is permanently dropped.
 - **Database:** Containerized `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`) in `docker-compose.yml`. Encoding fix (Phase 0.2) already completed in another session.
 - **Bandwidth Rule:** Minimize internet downloads! Do NOT trigger unpinned `pip install` (especially `torch`/`ultralytics`/`opencv`), do NOT download PlatformIO in shell (`pio` is already installed in Windows user).
-- **Auth / Tooling State (verified 2026-12-12):**
-  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) currently has **NO `origin` git remote**.
+- **Auth / Tooling State (verified 2026-12-13):**
+  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) is on branch **`main`** (left `rpi5-port-option-c`) with `origin = https://github.com/OmarTebo/campusx-prototype.git` (currently empty `PRIVATE` repo on GitHub).
+  - `gh` CLI is logged in as `OmarTebo` (keyring token from `C:\Users\Om4ri\github-token.txt`; repo access works, `user/packages` returned 403).
+  - Docker Hub (`https://index.docker.io/v1/`) is logged in as **`omartebo`**; tested `docker push` / `docker pull` with `omartebo/campusx-frontend:latest`.
+  - **CRITICAL GIT BLOCKER:** `CampusX_Backend_v2`, `CampusX-Firmware`, and `headcount` are `160000` gitlinks in root index with NO `.gitmodules` and local commits (`3da8615`, `74b88f3`, `3e0fce4`) that do NOT exist on upstream teammate repos (`yohana24/CampusX_Backend_v2`, `CampusX-Alpha/CampusX-Firmware`, `hanysalma311-ux/headcount`). Must flatten into monorepo folders or fork submodules before pushing `main` to GitHub.
   - Submodule remotes:
     - `CampusX_Backend_v2` → `https://github.com/yohana24/CampusX_Backend_v2.git`
     - `CampusX-Firmware` → `https://github.com/CampusX-Alpha/CampusX-Firmware.git`
     - `headcount` → `https://github.com/hanysalma311-ux/headcount.git`
-  - `gh auth status` failed (`OmarTebo` cached token invalid), though user reports a pushable git token and Docker Desktop connected to Docker Hub (via GitHub signup). Never read raw secret token files unless explicitly needed and requested.
 - **Hardware Policy:** Sensors (`DHT22`, `LDR`, `PIR`, `INMP441`, relay) exist physically but are unwired; simulated telemetry (`telem_smoke`, mock publishers) is sufficient.
 
 ---
@@ -24,8 +26,8 @@
 
 1. **Compose & Dev/Prod Workflows (`docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.prod.yml`):**
    - 7 services in `docker-compose.yml`: `mqtt` (`eclipse-mosquitto:2`), `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`), `mssql-init` (reuses `mssql/server:2022-latest`, runs `sqlcmd -b` over `sqlserver-init/01..07`), `backend` (`./CampusX_Backend_v2`), `cv-headcounter` (`./headcount`), `mqtt-bridge` (`./CampusX_Backend_v2/computer-vision`), `frontend` (`./frontend`).
-   - `docker-compose.dev.yml`: bind-mounts `backend/src`, `backend/scripts`, `frontend/`, `headcount/web_count1.py`, `mqtt_bridge.py`; backend uses Node `v18.20.8` `node --watch src/server.js` and publishes `3000:3000`.
-   - `docker-compose.prod.yml`: overrides images with `${IMAGE_REGISTRY:-ghcr.io/omartebo}/campusx-<svc>:${IMAGE_TAG:-latest}`.
+   - `docker-compose.dev.yml`: bind-mounts `backend/src`, `backend/scripts`, `frontend/`, `headcount/web_count1.py`, `mqtt_bridge.py`; backend uses `node scripts/dev-watch.js` (zero-dep polling watcher — `node --watch` failed over Windows Docker bind mounts) and publishes `3000:3000`.
+   - `docker-compose.prod.yml`: overrides images with `${IMAGE_REGISTRY:-omartebo}/campusx-<svc>:${IMAGE_TAG:-latest}` (Docker Hub default; supports `ghcr.io/omartebo`).
    - `.github/workflows/ci.yml`: runs `npm ci && npm run check:syntax`, validates both compose overlays, and pushes `linux/amd64` images to `ghcr.io` with GHA build cache.
 
 2. **`sqlserver-init/` (01..07):**

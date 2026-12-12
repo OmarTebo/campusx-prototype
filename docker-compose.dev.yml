@@ -11,7 +11,7 @@ services:
     volumes:
       - ./CampusX_Backend_v2/src:/app/src
       - ./CampusX_Backend_v2/scripts:/app/scripts:ro
-    command: ["node", "--watch", "src/server.js"]
+    command: ["node", "scripts/dev-watch.js"]
 
   frontend:
     volumes:

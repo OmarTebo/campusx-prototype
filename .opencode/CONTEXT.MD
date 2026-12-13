@@ -1,18 +1,23 @@
 # CONTEXT.MD — Anti-Hallucination Reference (do not compact away)
 
 **Updated:** 2026-12-13  
-**Master Plan:** `.opencode/MASTER_PLAN.md` | **Progress Tracker:** `.opencode/MASTER_TODO.md`
+**Entry Docs:** Root `README.md` (human/teammate onboarding) | Root `AGENTS.md` (cross-agent guardrails)  
+**Master Plan:** `.opencode/MASTER_PLAN.md` | **Progress Tracker:** `.opencode/MASTER_TODO.md` | **Archive:** `.opencode/archive/` (obsolete history only)
 
 ---
 
 ## USER ENVIRONMENT & CONSTRAINTS (CRITICAL)
-- **Target OS / Arch:** x86_64 Windows Docker Desktop ONLY. RPi5 / ARM64 is permanently dropped.
-- **Database:** Containerized `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`) in `docker-compose.yml`. Encoding fix (Phase 0.2) already completed in another session.
-- **Bandwidth Rule:** Minimize internet downloads! Do NOT trigger unpinned `pip install` (especially `torch`/`ultralytics`/`opencv`), do NOT download PlatformIO in shell (`pio` is already installed in Windows user).
-- **Auth / Tooling State (verified 2026-12-13):**
-  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) is on branch **`main`** (left `rpi5-port-option-c`) with `origin = https://github.com/OmarTebo/campusx-prototype.git` (`PRIVATE` GitHub repo, active and CI-verified).
-  - `gh` CLI is logged in as `OmarTebo` (keyring token from `C:\Users\Om4ri\github-token.txt`; repo access works, `user/packages` returned 403).
-  - Docker Hub (`https://index.docker.io/v1/`) is logged in as **`omartebo`**; tested `docker push` / `docker pull` with `omartebo/campusx-frontend:latest`.
+- **Target OS / Arch:** x86_64 Windows Docker Desktop ONLY (and modern non-ARM Docker hosts). RPi5 / ARM64 is permanently dropped.
+- **Database:** Containerized `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`) in `docker-compose.yml`. Encoding fix (Phase 0.2) completed.
+- **Bandwidth Rule:** Minimize internet downloads! Do NOT run full `docker compose up --build`, do NOT build/pull `cv-headcounter` locally, do NOT trigger unpinned `pip install`, and do NOT download PlatformIO in shell (`pio` is optional and preinstalled for firmware work only).
+- **GitHub & Public Container Registry (verified 2026-12-13):**
+  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) is on branch **`main`** with `origin = https://github.com/OmarTebo/campusx-prototype.git` (**PUBLIC** GitHub repository).
+  - All 4 GHCR container packages are **PUBLIC** (pullable without login):
+    - `ghcr.io/omartebo/campusx-frontend:latest`
+    - `ghcr.io/omartebo/campusx-backend:latest`
+    - `ghcr.io/omartebo/campusx-cv-headcounter:latest`
+    - `ghcr.io/omartebo/campusx-mqtt-bridge:latest`
+  - `gh` CLI is logged in as `OmarTebo`; Docker Desktop is also connected to Docker Hub (`omartebo`). Never document local secret/token file paths in this public repo.
   - **Monorepo Layout (verified 2026-12-13):** `CampusX_Backend_v2/`, `CampusX-Firmware/`, and `headcount/` are now regular tracked directories inside the root `campusx_prototype` monorepo (their old nested `.git` directories were backed up to `scratch/submodule-git-backups/`). One `git clone` gets all services.
   - Former upstream origins (for reference only):
     - `CampusX_Backend_v2` ← `https://github.com/yohana24/CampusX_Backend_v2.git`
@@ -27,7 +32,7 @@
 1. **Compose & Dev/Prod Workflows (`docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.prod.yml`):**
    - 7 services in `docker-compose.yml`: `mqtt` (`eclipse-mosquitto:2`), `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`), `mssql-init` (reuses `mssql/server:2022-latest`, runs `sqlcmd -b` over `sqlserver-init/01..07`), `backend` (`./CampusX_Backend_v2`), `cv-headcounter` (`./headcount`), `mqtt-bridge` (`./CampusX_Backend_v2/computer-vision`), `frontend` (`./frontend`).
    - `docker-compose.dev.yml`: bind-mounts `backend/src`, `backend/scripts`, `frontend/`, `headcount/web_count1.py`, `mqtt_bridge.py`; backend uses `node scripts/dev-watch.js` (zero-dep polling watcher — `node --watch` failed over Windows Docker bind mounts) and publishes `3000:3000`.
-   - `docker-compose.prod.yml`: overrides images with `${IMAGE_REGISTRY:-omartebo}/campusx-<svc>:${IMAGE_TAG:-latest}` (Docker Hub default; supports `ghcr.io/omartebo`).
+   - `docker-compose.prod.yml`: overrides images with `${IMAGE_REGISTRY:-ghcr.io/omartebo}/campusx-<svc>:${IMAGE_TAG:-latest}` (public GHCR default; supports Docker Hub fallback via `.env`).
    - `.github/workflows/ci.yml`: runs `npm ci && npm run check:syntax`, validates both compose overlays, and pushes `linux/amd64` images to `ghcr.io` with GHA build cache (verified green on run `49033342064`: all 5 jobs passed, `cv-headcounter` 10m2s first build now cached).
 
 2. **`sqlserver-init/` (01..07):**

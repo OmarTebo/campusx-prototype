@@ -30,7 +30,7 @@ campusx_prototype/
 
 | Service | Port | Purpose |
 |---|---|---|
-| `frontend` | `:80` | `nginx:alpine` serving `frontend/` and proxying `/api/` + `/auth/` to `backend:3000` (SSE unbuffered) |
+| `frontend` | `:80` | `nginx:alpine` serving `frontend/` and proxying `/api/`, `/auth/` and `/docs` to `backend:3000` (SSE unbuffered) |
 | `backend` | `:3000` | Node.js/Express API + MQTT subscriber + SSE (`3000` host-published in `docker-compose.dev.yml`) |
 | `mssql` | `:1433` | Containerized SQL Server 2022 Express (`CampusX` database, persisted in `mssql-data` volume) |
 | `mssql-init` | — | One-shot init runner reusing `mssql` image; creates schema if absent and runs `sqlserver-init/02..07*.sql` |
@@ -87,10 +87,10 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 For editing backend JS, debug UI HTML/JS, or Python CV/bridge scripts **without rebuilding containers or re-downloading packages**:
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build
+docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.dev.yml up -d --no-build
 ```
 
-*(If you haven't pulled images yet, run `docker compose -f docker-compose.yml -f docker-compose.prod.yml pull` once first, or pull and tag/start cleanly without building `cv-headcounter` locally.)*
+*(Teammates pulling the public GHCR images use the **three-file chain** above: `prod` supplies the pre-built images and `dev` supplies the bind mounts. Only hosts that built images locally use the two-file `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --no-build` form.)*
 
 How dev bind mounts work:
 - **Backend (`CampusX_Backend_v2/src/`):** Mounted into `/app/src`; `scripts/dev-watch.js` polls for edits and restarts Node in `< 2s`. Port `3000` is also published directly (`http://localhost:3000`).

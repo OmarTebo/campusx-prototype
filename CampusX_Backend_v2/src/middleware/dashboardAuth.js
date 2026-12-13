@@ -3,8 +3,12 @@
 const crypto = require('node:crypto');
 const { sql, poolPromise } = require('../db/sqlserver');
 const env = require('../config/env');
+const {
+  SESSION_COOKIE_NAME: COOKIE_NAME,
+  isPublicRequest,
+  requireRole,
+} = require('../policy/accessPolicy');
 
-const COOKIE_NAME = 'campusx_session';
 const loginAttempts = new Map();
 const registrationAttempts = new Map();
 const MAX_ATTEMPT_KEYS = 5000;
@@ -435,7 +439,8 @@ function requireDashboardPage(req, res, next) {
   next();
 }
 function requireDashboardApi(req, res, next) {
-  if (req.path === '/health') return next();
+  // Public/protected classification is declared once in policy/accessPolicy.js.
+  if (isPublicRequest(req)) return next();
   if (!isAuthConfigured()) return res.status(503).json({ status: 'error', error: { code: 'AUTH_NOT_CONFIGURED', message: 'Dashboard authentication is not initialized.' } });
   if (!req.dashboardUser) return res.status(401).json({ status: 'error', error: { code: 'AUTH_REQUIRED', message: 'Please sign in to CampusX.' } });
   next();
@@ -631,11 +636,11 @@ async function countAdminAccounts(pool) {
   return Number(result.recordset[0]?.AdminCount || 0);
 }
 function requireAdminApi(req, res, next) {
-  if (!req.dashboardUser) return res.status(401).json({ status: 'error', error: { code: 'AUTH_REQUIRED', message: 'Please sign in.' } });
-  if (req.dashboardUser.role !== 'admin') {
-    return res.status(403).json({ status: 'error', error: { code: 'ADMIN_REQUIRED', message: 'Administrator access is required.' } });
-  }
-  next();
+  // Role rules are owned by policy/accessPolicy.js.
+  return requireRole('admin', {
+    code: 'ADMIN_REQUIRED',
+    message: 'Administrator access is required.',
+  })(req, res, next);
 }
 function requireAdminPage(req, res, next) {
   if (!req.dashboardUser) {

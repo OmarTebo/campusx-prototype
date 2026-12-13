@@ -5,6 +5,7 @@ const env = require('../config/env');
 const { deviceCodeFromTopic } = require('../utils/mqttTopics');
 const { evaluateMetricRules } = require('./alertEngine');
 const { emitData } = require('./eventHub');
+const { authorizeReading } = require('../policy/capabilityPolicy');
 
 function parsePayload(raw) {
   const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
@@ -171,6 +172,24 @@ async function processTelemetryMessage(topic, rawMessage) {
         stored = prepareStoredValue(metric, reading.value);
       } catch (valueError) {
         rejected.push({ index, deviceCode: readingDeviceCode, metric: reading.metric, reason: valueError.message });
+        continue;
+      }
+
+      // Read authorization is owned by policy/capabilityPolicy.js. A denied
+      // metric is skipped on its own; valid sibling readings still persist.
+      const capability = await authorizeReading({
+        executor: transaction,
+        deviceTypeId: device.DeviceTypeId,
+        metricCode: metric.MetricCode,
+      });
+      if (!capability.allowed) {
+        rejected.push({
+          index,
+          deviceCode: readingDeviceCode,
+          metric: reading.metric,
+          code: capability.code,
+          reason: capability.reason,
+        });
         continue;
       }
 

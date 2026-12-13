@@ -8,6 +8,7 @@ const { buildDeviceTopic } = require('../utils/mqttTopics');
 const { hub, emitData } = require('../services/eventHub');
 const { HttpError, asyncHandler } = require('../middleware/errors');
 const { isAuthConfigured } = require('../middleware/dashboardAuth');
+const { authorizeCommand, invalidateCapabilityCache } = require('../policy/capabilityPolicy');
 
 const router = express.Router();
 const startedAt = Date.now();
@@ -478,6 +479,7 @@ router.post('/device-capabilities', asyncHandler(async (req, res) => {
   const r = await pool.request().input('deviceTypeId', sql.Int, deviceTypeId).input('metricId', sql.Int, metricId)
     .input('capabilityType', sql.NVarChar(30), capabilityType).input('config', sql.NVarChar(sql.MAX), configJson)
     .query(`INSERT INTO dbo.Device_Capabilities(DeviceTypeId,MetricId,CapabilityType,ConfigJson) OUTPUT inserted.CapabilityId AS capabilityId, inserted.DeviceTypeId AS deviceTypeId, inserted.MetricId AS metricId, inserted.CapabilityType AS capabilityType, inserted.ConfigJson AS configJson VALUES(@deviceTypeId,@metricId,@capabilityType,@config)`);
+  invalidateCapabilityCache(deviceTypeId);
   return res.status(201).json({ status: 'ok', data: r.recordset[0] });
 }));
 
@@ -493,6 +495,7 @@ router.patch('/device-capabilities/:id', asyncHandler(async (req, res) => {
     .input('hasType', sql.Bit, capabilityType !== null).input('hasConfig', sql.Bit, hasConfig)
     .query(`UPDATE dbo.Device_Capabilities SET CapabilityType=CASE WHEN @hasType=1 THEN @type ELSE CapabilityType END, ConfigJson=CASE WHEN @hasConfig=1 THEN @config ELSE ConfigJson END OUTPUT inserted.CapabilityId AS capabilityId, inserted.DeviceTypeId AS deviceTypeId, inserted.MetricId AS metricId, inserted.CapabilityType AS capabilityType, inserted.ConfigJson AS configJson WHERE CapabilityId=@id`);
   if (!r.recordset.length) throw new HttpError(404, 'NOT_FOUND', 'Device capability not found');
+  invalidateCapabilityCache(r.recordset[0].deviceTypeId);
   return resultOk(res, r.recordset[0]);
 }));
 
@@ -712,7 +715,7 @@ router.post('/commands', asyncHandler(async (req, res) => {
     .input('deviceCode', sql.NVarChar(100), deviceCode)
     .query(`
       SELECT TOP (1)
-        d.DeviceId, d.DeviceCode, d.DeviceName, d.IsActive,
+        d.DeviceId, d.DeviceCode, d.DeviceName, d.DeviceTypeId, d.IsActive,
         n.IsActive AS nodeActive,
         r.RoomId, r.RoomCode, r.RoomName
       FROM dbo.Devices d
@@ -723,6 +726,16 @@ router.post('/commands', asyncHandler(async (req, res) => {
     `);
   const device = find.recordset[0];
   if (!device || !device.IsActive || !device.nodeActive) throw new HttpError(404, 'NOT_FOUND', 'Device not found or inactive');
+
+  // Actuator capability authorization is owned by policy/capabilityPolicy.js.
+  const capability = await authorizeCommand({
+    executor: pool,
+    deviceTypeId: device.DeviceTypeId,
+    commandType,
+  });
+  if (!capability.allowed) {
+    throw new HttpError(403, 'CAPABILITY_DENIED', capability.reason);
+  }
 
   const insert = await pool.request()
     .input('deviceId', sql.Int, device.DeviceId)

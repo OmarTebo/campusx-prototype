@@ -95,6 +95,10 @@ module.exports = Object.freeze({
   maxMqttPayloadBytes: numberFromEnv('MAX_MQTT_PAYLOAD_BYTES', 65536, 256, 10 * 1024 * 1024),
   telemetryMaxFutureSeconds: numberFromEnv('TELEMETRY_MAX_FUTURE_SECONDS', 300, 0, 86400),
   telemetryMaxPastSeconds: numberFromEnv('TELEMETRY_MAX_PAST_SECONDS', 30 * 86400, 60, 365 * 86400),
+  // Device-capability policy (src/policy/capabilityPolicy.js). Sparse capability
+  // tables fall back to allow, so this is safe to keep enabled.
+  capabilityEnforcement: booleanFromEnv('CAPABILITY_ENFORCEMENT', true),
+  capabilityCacheTtlSeconds: numberFromEnv('CAPABILITY_CACHE_TTL_SECONDS', 30, 1, 3600),
 
   sqlConnectionTimeoutMs: numberFromEnv('SQL_CONNECTION_TIMEOUT_MS', 15000, 1000, 300000),
   sqlRequestTimeoutMs: numberFromEnv('SQL_REQUEST_TIMEOUT_MS', 30000, 1000, 600000),

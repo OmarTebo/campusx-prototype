@@ -22,8 +22,11 @@ const contract = {
   },
   authentication: {
     dashboard: 'Signed HttpOnly SameSite=Strict cookie from POST /auth/login or POST /auth/register; account role is user or admin',
-    apiKey: env.apiKey ? 'X-API-Key header required for non-health API routes' : 'Optional X-API-Key (not configured)',
+    apiKey: env.apiKey
+      ? 'Non-health /api/v1 routes accept either the campusx_session cookie or a valid X-API-Key header'
+      : 'Optional X-API-Key (not configured); a dashboard session is then required',
     sse: 'Dashboard cookie required; X-API-Key header or ?apiKey= only for /api/v1/stream',
+    publicRoutes: 'Declared once in src/policy/accessPolicy.js: GET /api/v1/health, /docs, /docs/contract.json and the public /auth verbs',
   },
   security: {
     cors: {
@@ -32,7 +35,10 @@ const contract = {
       configuredOrigins: env.corsOrigins,
       disallowedOriginCode: 'ORIGIN_NOT_ALLOWED',
     },
-    apiKeyErrors: { missing: 'API_KEY_REQUIRED', invalid: 'API_KEY_INVALID' },
+    apiKeyErrors: {
+      missing: 'AUTH_REQUIRED when neither a session cookie nor X-API-Key is supplied',
+      invalid: 'API_KEY_INVALID',
+    },
     rateLimits: {
       login: '5 failed attempts per IP -> 15-minute block (429, Retry-After)',
       registration: '5 signup attempts per IP per hour -> 60-minute block (429, Retry-After)',
@@ -41,6 +47,12 @@ const contract = {
       values: ['user', 'admin'],
       adminConfig: 'DASHBOARD_ADMIN_USERNAME / DASHBOARD_ADMIN_EMAIL (both must match when set), else bootstrap/first account',
       protections: ['admins cannot delete themselves', 'the last admin cannot be demoted or deleted'],
+    },
+    capabilities: {
+      source: 'dbo.Device_Capabilities (DeviceTypeId, MetricId, CapabilityType read/write/event)',
+      module: 'src/policy/capabilityPolicy.js',
+      enforcement: env.capabilityEnforcement ? 'enabled' : 'disabled via CAPABILITY_ENFORCEMENT=false',
+      fallback: 'A device type with no declared capabilities is accepted by default; undeclared readings are skipped per reading; unmapped commands need at least one declared write capability',
     },
   },
   errorCodes: [
@@ -62,6 +74,7 @@ const contract = {
     'NOT_FOUND',
     'MQTT_PUBLISH_FAILED',
     'INVALID_COMMAND_TYPE',
+    'CAPABILITY_DENIED',
     'ROUTE_NOT_FOUND',
   ],
   responseEnvelope: {
@@ -185,7 +198,7 @@ const contract = {
     { method: 'GET', path: `${API}/alerts/:id`, auth: 'session', note: 'Single alert' },
     { method: 'POST', path: `${API}/alerts/:id/acknowledge`, auth: 'session', note: 'Alias for PATCH status=acknowledged' },
     { method: 'POST', path: `${API}/alerts/:id/resolve`, auth: 'session', note: 'Alias for PATCH status=resolved' },
-    { method: 'POST,GET', path: `${API}/commands`, auth: 'session', note: 'Publish command / paginated history' },
+    { method: 'POST,GET', path: `${API}/commands`, auth: 'session', note: 'Publish command / paginated history; publish requires a declared write capability when the device type declares any' },
     { method: 'GET', path: `${API}/commands/:id`, auth: 'session', note: 'Command detail and current status' },
     { method: 'GET', path: `${API}/states`, auth: 'session', note: 'Actuator state history' },
     { method: 'GET', path: `${API}/states/latest`, auth: 'session', note: 'Latest confirmed state per device + StateCode' },

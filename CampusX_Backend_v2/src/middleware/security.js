@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const env = require('../config/env');
+const { isPublicRequest, allowsSseQueryKey } = require('../policy/accessPolicy');
 
 function safeEqual(a, b) {
   const left = Buffer.from(String(a ?? ''));
@@ -37,12 +38,13 @@ function securityMiddleware(req, res, next) {
 }
 
 function apiKeyGuard(req, res, next) {
-  if (!env.apiKey || ['HEAD', 'OPTIONS'].includes(req.method) || req.path === '/health') return next();
+  // Public-route classification lives in src/policy/accessPolicy.js, never here.
+  if (!env.apiKey || ['HEAD', 'OPTIONS'].includes(req.method) || isPublicRequest(req)) return next();
   if (req.dashboardUser) return next();
 
   // EventSource cannot set custom headers. A query key is accepted only for the
   // SSE endpoint; all other routes require the X-API-Key header.
-  const queryKey = req.path === '/stream'
+  const queryKey = allowsSseQueryKey(req)
     ? (req.query.apiKey ?? req.query.api_key)
     : undefined;
   const supplied = req.get('x-api-key') || queryKey;

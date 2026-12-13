@@ -25,7 +25,7 @@
   - Compile-verified `pio run -d CampusX-Firmware/board3 -e telem_smoke -e telem_fan_cmd` (both `SUCCESS`, compile-only). *(Remaining contract note for Stage 4.2: `mqtt_v2.cpp` uses `strstr` instead of `ArduinoJson` for command parsing.)*
 
 ## Stage 3: Backend Re-architecture & Minimal Debug UI
-- [ ] **3.1 Isolate auth & capability policy:** Extract `requireDashboardApi`, `apiKeyGuard`, and device-capability checks into a dedicated policy module; keep `/api/v1/health` contract-clean.
+- [x] **3.1 Isolate auth & capability policy:** Added `src/policy/accessPolicy.js` (single public-route table, unified `campusx_session` OR `X-API-Key` guard, `requireRole`/`requireWriteAccess`) and `src/policy/capabilityPolicy.js` (`dbo.Device_Capabilities` read/write decisions, sparse-table fallback-allow, cache invalidation, per-reading denials). Removed the `/health` literals from `dashboardAuth.js`/`security.js`, made `X-API-Key` alone sufficient for `/api/v1/*`, and added the `location ^~ /docs` proxy to `frontend/nginx.conf`. Verified 35 syntax files `OK`, 3-file compose config, live 200/401 checks (`/docs/contract.json` JSON, `/api/v1/health` public, protected GET/write rejected unauthenticated), CV `:5000/json` 200, and `esp32-lab-03` latest telemetry (7 metrics) after reload.
 - [ ] **3.2 Verify provisioning & dynamic metrics:** Verify `POST/GET/PATCH` (`/rooms`, `/nodes`, `/devices`, `/metrics`, `/device-capabilities`) status codes (`201`/`400`/`409`) and dynamic `dbo.Metrics` ingestion with zero manual SQL.
 - [ ] **3.3 Keep `frontend/` as minimal Debug UI:** Live telemetry viewer, quick provisioning forms, command sender, CV health/count panel.
 

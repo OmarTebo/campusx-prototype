@@ -10,6 +10,7 @@ const { errorHandler, HttpError } = require('./middleware/errors');
 const apiRouter = require('./routes/api');
 const computerVisionRouter = require('./routes/computerVision');
 const contract = require('./docs/contract');
+const { createApiAccessGuard } = require('./policy/accessPolicy');
 const {
   isAuthConfigured,
   sessionMiddleware,
@@ -17,11 +18,13 @@ const {
   logoutHandler,
   sessionHandler,
   requireDashboardPage,
-  requireDashboardApi,
   requireAdminPage,
 } = require('./middleware/dashboardAuth');
 
 const app = express();
+// Single unified API gate: public routes per policy/accessPolicy.js, otherwise a
+// dashboard session (campusx_session) OR a valid X-API-Key.
+const apiAccessGuard = createApiAccessGuard({ requireApiKey: apiKeyGuard, isAuthConfigured });
 const publicDir = path.resolve(__dirname, '..', 'public');
 const pageFiles = new Map([
   ['/index.html', 'index.html'],
@@ -153,9 +156,10 @@ app.get('/docs', (req, res) => {
   ].join(''));
 });
 
-app.use('/api/v1/computer-vision', requireDashboardApi, apiKeyGuard, computerVisionRouter);
-// Authenticated session required for every API route except /health; API_KEY is an optional extra guard.
-app.use('/api/v1', requireDashboardApi, apiKeyGuard, apiRouter);
+app.use('/api/v1/computer-vision', apiAccessGuard, computerVisionRouter);
+// One unified access guard for every API route; /api/v1/health and the public
+// /auth/* verbs are declared public in src/policy/accessPolicy.js.
+app.use('/api/v1', apiAccessGuard, apiRouter);
 
 app.use((req, res, next) => next(
   new HttpError(404, 'NOT_FOUND', `Not found: ${req.method} ${req.originalUrl}`)

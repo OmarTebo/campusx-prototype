@@ -75,6 +75,7 @@ const contract = {
     'MQTT_PUBLISH_FAILED',
     'INVALID_COMMAND_TYPE',
     'CAPABILITY_DENIED',
+    'DUPLICATE_RESOURCE',
     'ROUTE_NOT_FOUND',
   ],
   responseEnvelope: {

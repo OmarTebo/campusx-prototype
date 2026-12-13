@@ -79,6 +79,7 @@ services:
       - PORT=3000
       - NODE_ENV=production
       - STRICT_HEALTH=false
+      - SERVE_STATIC_PUBLIC=false
       - SQL_SERVER=mssql
       - SQL_DATABASE=CampusX
       - SQL_DRIVER=tedious

@@ -50,23 +50,26 @@ app.use((req, res, next) => {
   next();
 });
 app.use(sessionMiddleware);
-// Authentication endpoints. Login page remains public; dashboard and API do not.
-app.get('/login.html', (req, res, next) => {
-  if (isAuthConfigured() && req.dashboardUser) {
-    return res.redirect('/dashboard');
-  }
+// Legacy static UI (CampusX_Backend_v2/public/) is kept for standalone local dev only.
+// In Docker, nginx serves the canonical frontend/ directory and sets SERVE_STATIC_PUBLIC=false.
+if (env.serveStaticPublic) {
+  app.get('/login.html', (req, res, next) => {
+    if (isAuthConfigured() && req.dashboardUser) {
+      return res.redirect('/dashboard');
+    }
 
-  res.sendFile(path.join(publicDir, 'login.html'), (error) => error && next(error));
-});
-app.get('/login', (req, res) => res.redirect('/login.html'));
-app.get('/register.html', (req, res, next) => {
-  if (isAuthConfigured() && req.dashboardUser) {
-    return res.redirect('/dashboard');
-  }
+    res.sendFile(path.join(publicDir, 'login.html'), (error) => error && next(error));
+  });
+  app.get('/login', (req, res) => res.redirect('/login.html'));
+  app.get('/register.html', (req, res, next) => {
+    if (isAuthConfigured() && req.dashboardUser) {
+      return res.redirect('/dashboard');
+    }
 
-  res.sendFile(path.join(publicDir, 'register.html'), (error) => error && next(error));
-});
-app.get('/register', (req, res) => res.redirect('/register.html'));
+    res.sendFile(path.join(publicDir, 'register.html'), (error) => error && next(error));
+  });
+  app.get('/register', (req, res) => res.redirect('/register.html'));
+}
 app.post('/auth/login', loginHandler);
 app.post('/auth/logout', logoutHandler);
 app.get('/auth/session', sessionHandler);
@@ -79,39 +82,41 @@ function sendDashboardPage(fileName) {
   };
 }
 
-app.get('/', (req, res) => {
-  if (!isAuthConfigured() || !req.dashboardUser) {
-    return res.redirect('/login.html');
+if (env.serveStaticPublic) {
+  app.get('/', (req, res) => {
+    if (!isAuthConfigured() || !req.dashboardUser) {
+      return res.redirect('/login.html');
+    }
+
+    return res.redirect('/dashboard');
+  });
+  app.get('/dashboard', requireDashboardPage, sendDashboardPage('index.html'));
+  for (const [route, fileName] of pageFiles) {
+    app.get(route, requireDashboardPage, sendDashboardPage(fileName));
+  }
+  for (const [route, fileName] of adminPageFiles) {
+    app.get(route, requireDashboardPage, requireAdminPage, sendDashboardPage(fileName));
   }
 
-  return res.redirect('/dashboard');
-});
-app.get('/dashboard', requireDashboardPage, sendDashboardPage('index.html'));
-for (const [route, fileName] of pageFiles) {
-  app.get(route, requireDashboardPage, sendDashboardPage(fileName));
-}
-for (const [route, fileName] of adminPageFiles) {
-  app.get(route, requireDashboardPage, requireAdminPage, sendDashboardPage(fileName));
-}
+  // Only the explicitly routed pages above may return HTML. Do not let express.static
+  // expose an unregistered HTML file by direct URL.
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && /\.html$/i.test(req.path)) {
+      return next(new HttpError(404, 'NOT_FOUND', `Not found: ${req.method} ${req.originalUrl}`));
+    }
+    next();
+  });
 
-// Only the explicitly routed pages above may return HTML. Do not let express.static
-// expose an unregistered HTML file by direct URL.
-app.use((req, res, next) => {
-  if (req.method === 'GET' && /\.html$/i.test(req.path)) {
-    return next(new HttpError(404, 'NOT_FOUND', `Not found: ${req.method} ${req.originalUrl}`));
-  }
-  next();
-});
-
-// Static assets (CSS, JS, images) are public; HTML pages are explicitly routed above.
-app.use(express.static(publicDir, {
-  index: false,
-  etag: true,
-  maxAge: 0,
-  setHeaders(res, filePath) {
-    if (/\.(?:html|js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
-  },
-}));
+  // Static assets (CSS, JS, images) are public; HTML pages are explicitly routed above.
+  app.use(express.static(publicDir, {
+    index: false,
+    etag: true,
+    maxAge: 0,
+    setHeaders(res, filePath) {
+      if (/\.(?:html|js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
+    },
+  }));
+}
 
 app.get('/docs/contract.json', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache');

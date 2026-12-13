@@ -30,6 +30,18 @@ void setup() {
     Serial.print("[CMD] id="); Serial.print(command_id);
     Serial.print(" type="); Serial.print(type);
     Serial.print(" payload="); Serial.println(payload);
+    if (strcmp(type, "set_state") != 0) {
+      g_mqtt.publish_command_response(command_id, false, "failed", "{\"error\":\"unsupported_command_type\"}");
+      return;
+    }
+    if (strcmp(payload, "on") == 0 || strcmp(payload, "true") == 0 || strcmp(payload, "1") == 0) {
+      g_fake_fan = true;
+    } else if (strcmp(payload, "off") == 0 || strcmp(payload, "false") == 0 || strcmp(payload, "0") == 0) {
+      g_fake_fan = false;
+    } else {
+      g_mqtt.publish_command_response(command_id, false, "failed", "{\"error\":\"invalid_state\"}");
+      return;
+    }
     char result[64];
     snprintf(result, sizeof(result), "{\"state\":\"%s\"}",
              g_fake_fan ? "on" : "off");
@@ -65,7 +77,7 @@ void loop() {
     g_fake_noise_peak = g_fake_noise_avg + 10.0f;
     g_fake_fan = (g_fake_counter % 6 == 0); // fan toggle every 6th publish
 
-    char payload[512];
+    char payload[1024];
     size_t used = 0;
     used = unit_json_open_object(payload, sizeof(payload), used);
     used = unit_json_append_field(payload, sizeof(payload), used, "device_id", g_device_code);
@@ -86,7 +98,11 @@ void loop() {
     used = unit_json_append_reading_bool(payload, sizeof(payload), used, "fan_state", g_fake_fan);
     used = unit_json_close_array(payload, sizeof(payload), used);
     used = unit_json_close_object(payload, sizeof(payload), used);
-    payload[used] = '\0';
+
+    if (used >= sizeof(payload) - 1) {
+      Serial.println("[SMOKE] Payload truncated, skipping publish");
+      return;
+    }
 
     Serial.print("[SMOKE] publish #"); Serial.print(g_fake_counter);
     Serial.print(" | "); Serial.println(payload);

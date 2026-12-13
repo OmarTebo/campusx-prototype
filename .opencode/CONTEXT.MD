@@ -36,9 +36,11 @@
 
 3. **`CampusX_Backend_v2/`:**
    - `package.json`: `express ^5.2.1`, `mqtt ^5.16.1`, `tedious ^11.6.0`, `mssql ^11.0.1`, `dotenv ^16.4.7`. Production image runs `npm ci --omit=dev` (no `nodemon`), Node `v18.20.8` (`node --watch` available natively).
-   - `src/routes/api.js` **ALREADY has** `GET/POST/PATCH` for `/rooms`, `/node-types`, `/nodes`, `/device-types`, `/devices`, `/metrics`, `/device-capabilities`, `/alert-rules`, `/alerts`, `/commands`, `/states` (old docs claiming these didn't exist were wrong).
-   - `src/app.js` mounts `requireDashboardApi, apiKeyGuard` on all `/api/v1` (line 153) and `/api/v1/computer-vision` (line 151), including `/health`.
-   - Dual frontend drift: both `CampusX_Backend_v2/public/` and `frontend/` have uncommitted edits.
+   - `src/app.js` + `src/config/env.js`: `SERVE_STATIC_PUBLIC` gates legacy `CampusX_Backend_v2/public/` HTML/static serving (`true` default for standalone local dev, `false` in `docker-compose.yml` so `:80` `frontend/` is canonical and `:3000` is pure API/auth/docs).
+   - `src/services/telemetryService.js`: per-reading fault isolation skips invalid/non-finite/`-127` temperature sentinel/unregistered readings individually without rolling back valid siblings; `src/db/sqlserver.js` exposes `invalidatePool()` on connection errors.
+   - `src/routes/api.js` **ALREADY has** `GET/POST/PATCH` for `/rooms`, `/node-types`, `/nodes`, `/device-types`, `/devices`, `/metrics`, `/device-capabilities`, `/alert-rules`, `/alerts`, `/commands`, `/states`.
+   - `src/app.js` mounts `requireDashboardApi, apiKeyGuard` on all `/api/v1` (line 158) and `/api/v1/computer-vision` (line 156).
+   - `CampusX-Firmware/board3/`: `unit_common.cpp` NUL-bounds fixed, `telem_smoke.cpp` `1024B` buffer + `set_state` validation, `mod_fan_cmd.cpp` `"readings"` key added, `telem_fan_cmd.cpp` MQTT loop + header/filter fixed (`telem_smoke` & `telem_fan_cmd` compile-verified). Remaining Stage 4.2 note: `mqtt_v2.cpp` still parses command JSON with `strstr`.
 
 4. **CV Services:**
    - `headcount/requirements.txt` & `headcount/Dockerfile`: CPU-only `torch==2.14.1+cpu`, `torchvision==0.29.1+cpu`, `opencv-python-headless==4.14.0.94`, `lap==0.5.14`, `Flask==3.1.3`, `numpy==2.4.6`, `python-dotenv==1.2.4`, `requests==2.34.2`, `ultralytics==8.4.216`, `ultralytics-platform==0.1.120`, `ultralytics-thop==2.2.5`, plus Docker build-time sanity check (`Sanity OK: 2.14.1+cpu 0.29.1+cpu 4.14.0 8.4.216 0.5.14` verified in CI run `49037512998` / job `150835909978`, 2m38s, digest `sha256:13e676996b183408ae75a6d119c8491d9410836bd2b88ea1ae57c45850bc9cb4`); `web_count1.py` uses `CV_IMGSZ` env var (default `320`) and accepts `POST /ingest` frames (Option A push) with fallback to `CV_SOURCE` pull.

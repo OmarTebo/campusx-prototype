@@ -14,11 +14,15 @@
 - [x] **1.7 GitHub / Registry CI/CD & Teammate Portability:** Root `origin` set to `https://github.com/OmarTebo/campusx-prototype.git`, converted `CampusX_Backend_v2`, `CampusX-Firmware`, and `headcount` into monorepo directories, `gh` CLI authenticated as `OmarTebo`, Docker Hub authenticated as `omartebo`, `docker-compose.prod.yml` defaults to `omartebo`. Pushed `main` and verified green on GitHub Actions CI (`49033342064`, `49037512998`).
 
 ## Stage 2: Deep Code Audit & Grounding Fixes ("Dig the Past")
-- [~] **2.1 Reconcile dirty working tree & dual frontend:** Converted submodules into monorepo on `main`, pushed to `OmarTebo/campusx-prototype`. **Remaining fix:** sync `frontend/` (`labs.js`, `login.js`, `settings-account.js`) over stale `CampusX_Backend_v2/public/` or deprecate `public/`.
-- [~] **2.2 Backend audit & grounding fixes:** Audited `sqlserver.js`, `telemetryService.js`, `mqttService.js`, `commandResponseService.js`, `occupancyAutomationService.js`, `security.js`, `dashboardAuth.js`, `routes/api.js`, `sqlserver-init/01..07`. **Remaining fixes:** handle non-finite/unregistered individual readings in `telemetryService.js` without rolling back valid siblings, and verify SQL downtime / NaN/-127 handling.
-- [~] **2.3 CV & Firmware audit & fixes:**
-  - [x] `espcam-firmware/` (`platformio.ini` + `src/main.cpp`): fixed 7 bugs + **Option A outbound push** + **OPI PSRAM (`dio_opi`)** + PSRAM-first / `psram=0` DRAM fallback + STA-only DRAM savings + `cam_hal` log-overflow guard + 2 Hz capture. Compiled & flashed to `COM19` (`psram=8386279`, `free_heap=227972..242516`, zero `EV-VSYNC-OVF`, zero panics, live `POST /ingest` 200).
-  - [ ] `CampusX-Firmware/board3`: fix `payload[512]` / `payload[used]` bounds bug in `telem_smoke.cpp`/`unit_common.cpp` and audit `telem_fan_cmd.cpp` vs `mqttTopics.js` / `contract.js`.
+- [x] **2.1 Consolidate single Debug UI:** Gated `CampusX_Backend_v2/src/app.js` static/HTML routes behind `SERVE_STATIC_PUBLIC` (`true` by default for standalone dev, `false` in `docker-compose.yml`). Verified `:80` serves `frontend/` (`200`) while `:3000` serves pure API/auth/docs (`3000/login.html` → `404`).
+- [x] **2.2 Backend grounding fixes (`CampusX_Backend_v2/src/`):**
+  - Refactored `telemetryService.js` for per-reading fault isolation (invalid/non-finite/`-127` temperature sentinel/unregistered `metricCode`/missing device skipped individually without rolling back valid sibling readings) and added `mqttService.js` skipped-reading logging.
+  - Added `invalidatePool()` / `isConnectionError()` in `sqlserver.js` so dropped SQL connections clear `activePool` cleanly and recover on subsequent messages without crashing Node.
+  - Verified `npm run check:syntax` (31 files `OK`) and live mixed MQTT payload (`stage2-mixed-1797119962`: 2 valid readings persisted in `dbo.Telemetry`, 3 bad readings skipped).
+- [x] **2.3 `board3` bounds fix & contract audit:**
+  - Fixed NUL-bounds / `snprintf` truncation in `CampusX-Firmware/board3/src/unit_common.cpp`, bumped `telem_smoke.cpp` payload buffer `512` → `1024`, added truncation guards, and validated `set_state` command type/values.
+  - Fixed `mod_fan_cmd.cpp` missing `"readings"` array key, fixed `telem_fan_cmd.cpp` missing `g_mqtt.begin()`/`g_mqtt.run()` + `mod_fan_cmd_set_active(true)` + `#include "tests/mod_fan_cmd.h"` + `platformio.ini` `+<tests/mod_fan_cmd.cpp>`.
+  - Compile-verified `pio run -d CampusX-Firmware/board3 -e telem_smoke -e telem_fan_cmd` (both `SUCCESS`, compile-only). *(Remaining contract note for Stage 4.2: `mqtt_v2.cpp` uses `strstr` instead of `ArduinoJson` for command parsing.)*
 
 ## Stage 3: Backend Re-architecture & Minimal Debug UI
 - [ ] **3.1 Isolate auth & capability policy:** Extract `requireDashboardApi`, `apiKeyGuard`, and device-capability checks into a dedicated policy module; keep `/api/v1/health` contract-clean.

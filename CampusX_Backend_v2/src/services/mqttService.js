@@ -56,8 +56,9 @@ function startMqttService() {
             console.error('[Occupancy Automation] Evaluation failed:', automationError.message);
           }
         }
+        const rejectedNote = result.rejectedCount ? `, ${result.rejectedCount} invalid reading(s) skipped` : '';
         console.log(
-          `[Telemetry] ${result.savedCount} saved for ${result.device?.DeviceCode || 'unknown'}; ` +
+          `[Telemetry] ${result.savedCount} saved for ${result.device?.DeviceCode || 'unknown'}${rejectedNote}; ` +
           `${result.duplicateSkipped} duplicate reading(s) skipped`
         );
         return;

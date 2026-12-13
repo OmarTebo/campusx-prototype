@@ -110,6 +110,7 @@ module.exports = Object.freeze({
   forceExitTimeoutMs: numberFromEnv('FORCE_EXIT_TIMEOUT_MS', 15000, 1000, 120000),
 
   strictHealth: booleanFromEnv('STRICT_HEALTH', false),
+  serveStaticPublic: booleanFromEnv('SERVE_STATIC_PUBLIC', true),
   publicOrigin: String(process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, ''),
   jsonBodyLimit: String(process.env.JSON_BODY_LIMIT || '1mb').trim(),
   dashboardRegistrationEnabled: booleanFromEnv('DASHBOARD_REGISTRATION_ENABLED', true),

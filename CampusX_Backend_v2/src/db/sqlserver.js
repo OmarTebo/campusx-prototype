@@ -116,6 +116,26 @@ async function closePool() {
   }
 }
 
+function isConnectionError(error) {
+  const code = String(error?.code || '').toUpperCase();
+  const name = String(error?.name || '');
+  return name === 'ConnectionError' || ['ESOCKET', 'ECONNCLOSED', 'ENOTOPEN', 'ECONNRESET', 'ETIMEDOUT'].includes(code);
+}
+
+function invalidatePool(error) {
+  if (error && !isConnectionError(error)) return false;
+  const stale = activePool;
+  activePool = null;
+  if (error) {
+    lastFailure = error;
+    lastFailureAt = Date.now();
+  }
+  if (stale) {
+    try { void stale.close(); } catch { /* ignore stale close error */ }
+  }
+  return true;
+}
+
 function getPoolState() {
   return {
     connected: Boolean(activePool?.connected),
@@ -159,6 +179,8 @@ module.exports = {
   configSummary: { server, database, driver: 'tedious', trustedConnection: false },
   getPool,
   closePool,
+  invalidatePool,
+  isConnectionError,
   getPoolState,
   poolPromise,
   get pool() { return poolCompatibility; },

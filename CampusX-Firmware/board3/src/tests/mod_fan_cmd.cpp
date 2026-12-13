@@ -3,7 +3,7 @@
 #include "unit_common.h"
 #include "provision.h"
 #include "mqtt_v2.h"
-#include "mod_fan_cmd.h"
+#include "tests/mod_fan_cmd.h"
 
 // ---------------------------------------------------------------------------
 // Fan command module — GPIO13 relay, MQTT set_state + command-response
@@ -47,11 +47,16 @@ void mod_fan_cmd_run() {
   unit_build_message_id(msg_id, sizeof(msg_id));
   used = unit_json_append_field(payload, sizeof(payload), used, "message_id", msg_id);
 
+  used = unit_json_append_array_key(payload, sizeof(payload), used, "readings");
   used = unit_json_open_array(payload, sizeof(payload), used);
   used = unit_json_append_reading_bool(payload, sizeof(payload), used, "fan_state", g_fan_state);
   used = unit_json_close_array(payload, sizeof(payload), used);
   used = unit_json_close_object(payload, sizeof(payload), used);
-  payload[used] = '\0';
+
+  if (used >= sizeof(payload) - 1) {
+    Serial.println("[FAN] Payload truncated, skipping publish");
+    return;
+  }
 
   Serial.print("[FAN] heartbeat state=");
   Serial.print(g_fan_state ? "true" : "false");

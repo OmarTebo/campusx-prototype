@@ -1,6 +1,6 @@
 'use strict';
 
-const { sql, getPool } = require('../db/sqlserver');
+const { sql, getPool, invalidatePool } = require('../db/sqlserver');
 const env = require('../config/env');
 const { deviceCodeFromTopic } = require('../utils/mqttTopics');
 const { evaluateMetricRules } = require('./alertEngine');
@@ -24,9 +24,14 @@ function validateReading(reading, index) {
 }
 
 function prepareStoredValue(metric, value) {
+  const code = String(metric.MetricCode || '').toLowerCase();
   const type = String(metric.DataType || 'numeric').toLowerCase();
   if (type === 'numeric') {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Metric '${metric.MetricCode}' expects a finite numeric value`);
+    // Common sensor disconnect sentinel (-127°C from DHT/DS18B20) must not pollute room telemetry.
+    if (code === 'temperature' && value === -127) {
+      throw new Error(`Metric '${metric.MetricCode}' received disconnected sentinel (-127)`);
+    }
     return { ValueNumeric: value, ValueText: null, ValueJson: null, numericValue: value };
   }
   if (type === 'text') {
@@ -60,10 +65,6 @@ async function processTelemetryMessage(topic, rawMessage) {
   if (!Array.isArray(data.readings) || data.readings.length < 1 || data.readings.length > env.maxReadingsPerMessage) {
     throw new Error(`readings must contain between 1 and ${env.maxReadingsPerMessage} items`);
   }
-  data.readings.forEach(validateReading);
-  if (!defaultDeviceCode && !data.readings.some((x) => x.device_id || x.deviceCode || x.device_code)) {
-    throw new Error('Payload needs device_id or a device id on every reading');
-  }
 
   const messageId = typeof data.message_id === 'string' && data.message_id.trim()
     ? data.message_id.trim().slice(0, 100)
@@ -83,16 +84,37 @@ async function processTelemetryMessage(topic, rawMessage) {
   const pool = await getPool();
   const transaction = new sql.Transaction(pool);
   const saved = [];
+  const rejected = [];
   const alertEvents = [];
   const devices = new Map();
+  const missingDevices = new Set();
+  const metricsByCode = new Map();
+  const missingMetrics = new Set();
   const telemetryByDevice = new Map();
+  let duplicateSkipped = 0;
 
   try {
     await transaction.begin();
 
-    for (const reading of data.readings) {
+    for (let index = 0; index < data.readings.length; index++) {
+      const reading = data.readings[index];
+      try {
+        validateReading(reading, index);
+      } catch (validationError) {
+        rejected.push({ index, metric: reading?.metric ?? null, reason: validationError.message });
+        continue;
+      }
+
       const readingDeviceCode = String(reading.device_id || reading.deviceCode || reading.device_code || defaultDeviceCode || '').trim();
-      if (!readingDeviceCode) throw new Error(`Reading for metric '${reading.metric}' is missing its device_id`);
+      if (!readingDeviceCode) {
+        rejected.push({ index, metric: reading.metric, reason: `Reading for metric '${reading.metric}' is missing its device_id` });
+        continue;
+      }
+
+      if (missingDevices.has(readingDeviceCode)) {
+        rejected.push({ index, deviceCode: readingDeviceCode, metric: reading.metric, reason: `Device '${readingDeviceCode}' not found/inactive` });
+        continue;
+      }
 
       let device = devices.get(readingDeviceCode);
       if (!device) {
@@ -110,25 +132,46 @@ async function processTelemetryMessage(topic, rawMessage) {
               AND (@nodeCode IS NULL OR n.NodeCode = @nodeCode)
           `);
         device = deviceResult.recordset[0];
-        if (!device) throw new Error(`Device '${readingDeviceCode}' not found/inactive, or not attached to node '${nodeCode || ''}'`);
+        if (!device) {
+          missingDevices.add(readingDeviceCode);
+          rejected.push({
+            index,
+            deviceCode: readingDeviceCode,
+            metric: reading.metric,
+            reason: `Device '${readingDeviceCode}' not found/inactive, or not attached to node '${nodeCode || ''}'`,
+          });
+          continue;
+        }
         devices.set(readingDeviceCode, device);
         telemetryByDevice.set(readingDeviceCode, []);
       }
 
-      const metricResult = await transaction.request()
-        .input('metricCode', sql.NVarChar(100), reading.metric)
-        .query('SELECT MetricId, MetricCode, DefaultUnit, DataType FROM dbo.Metrics WHERE MetricCode = @metricCode');
-      const metric = metricResult.recordset[0];
-      if (!metric) throw new Error(`Metric '${reading.metric}' is not registered in dbo.Metrics`);
-      const stored = prepareStoredValue(metric, reading.value);
+      const metricKey = reading.metric.toLowerCase();
+      if (missingMetrics.has(metricKey)) {
+        rejected.push({ index, deviceCode: readingDeviceCode, metric: reading.metric, reason: `Metric '${reading.metric}' is not registered in dbo.Metrics` });
+        continue;
+      }
 
-      let previousValue = null;
-      if (stored.numericValue != null) {
-        const previousResult = await transaction.request()
-          .input('deviceId', sql.Int, device.DeviceId)
-          .input('metricId', sql.Int, metric.MetricId)
-          .query(`SELECT TOP (1) ValueNumeric FROM dbo.Telemetry WHERE DeviceId=@deviceId AND MetricId=@metricId AND ValueNumeric IS NOT NULL ORDER BY TelemetryId DESC`);
-        previousValue = previousResult.recordset.length ? Number(previousResult.recordset[0].ValueNumeric) : null;
+      let metric = metricsByCode.get(metricKey);
+      if (!metric) {
+        const metricResult = await transaction.request()
+          .input('metricCode', sql.NVarChar(100), reading.metric)
+          .query('SELECT MetricId, MetricCode, DefaultUnit, DataType FROM dbo.Metrics WHERE MetricCode = @metricCode');
+        metric = metricResult.recordset[0];
+        if (!metric) {
+          missingMetrics.add(metricKey);
+          rejected.push({ index, deviceCode: readingDeviceCode, metric: reading.metric, reason: `Metric '${reading.metric}' is not registered in dbo.Metrics` });
+          continue;
+        }
+        metricsByCode.set(metricKey, metric);
+      }
+
+      let stored;
+      try {
+        stored = prepareStoredValue(metric, reading.value);
+      } catch (valueError) {
+        rejected.push({ index, deviceCode: readingDeviceCode, metric: reading.metric, reason: valueError.message });
+        continue;
       }
 
       // A repeated message_id makes ingestion idempotent per device + metric.
@@ -137,7 +180,19 @@ async function processTelemetryMessage(topic, rawMessage) {
           .input('deviceId', sql.Int, device.DeviceId).input('metricId', sql.Int, metric.MetricId)
           .input('messageId', sql.NVarChar(100), messageId)
           .query('SELECT TOP (1) TelemetryId FROM dbo.Telemetry WHERE DeviceId=@deviceId AND MetricId=@metricId AND MessageId=@messageId');
-        if (duplicate.recordset.length) continue;
+        if (duplicate.recordset.length) {
+          duplicateSkipped += 1;
+          continue;
+        }
+      }
+
+      let previousValue = null;
+      if (stored.numericValue != null) {
+        const previousResult = await transaction.request()
+          .input('deviceId', sql.Int, device.DeviceId)
+          .input('metricId', sql.Int, metric.MetricId)
+          .query(`SELECT TOP (1) ValueNumeric FROM dbo.Telemetry WHERE DeviceId=@deviceId AND MetricId=@metricId AND ValueNumeric IS NOT NULL ORDER BY TelemetryId DESC`);
+        previousValue = previousResult.recordset.length ? Number(previousResult.recordset[0].ValueNumeric) : null;
       }
 
       const inserted = await transaction.request()
@@ -165,8 +220,10 @@ async function processTelemetryMessage(topic, rawMessage) {
       }
     }
 
-    // Refresh last-seen and online state for every unique device represented in the batch.
-    for (const device of devices.values()) {
+    // Refresh last-seen and online state only for devices with >=1 persisted reading.
+    for (const [deviceCode, readings] of telemetryByDevice.entries()) {
+      if (!readings.length) continue;
+      const device = devices.get(deviceCode);
       await transaction.request()
         .input('deviceId', sql.Int, device.DeviceId).input('nodeId', sql.Int, device.NodeId)
         .query(`UPDATE dbo.Devices SET Status=N'online' WHERE DeviceId=@deviceId; UPDATE dbo.Nodes SET LastSeenAt=SYSUTCDATETIME() WHERE NodeId=@nodeId;`);
@@ -174,7 +231,12 @@ async function processTelemetryMessage(topic, rawMessage) {
     await transaction.commit();
   } catch (error) {
     try { await transaction.rollback(); } catch { /* transaction may already be aborted */ }
+    invalidatePool(error);
     throw error;
+  }
+
+  for (const item of rejected) {
+    console.warn(`[Telemetry] Skipped invalid reading #${item.index} (${item.metric || 'unknown'}): ${item.reason}`);
   }
 
   for (const [deviceCode, readings] of telemetryByDevice.entries()) {
@@ -184,13 +246,19 @@ async function processTelemetryMessage(topic, rawMessage) {
     }
   }
   for (const event of alertEvents) emitData('alert', event);
-  for (const device of devices.values()) emitData('device.status', { deviceCode: device.DeviceCode, deviceId: device.DeviceId, status: 'online' });
+  for (const [deviceCode, readings] of telemetryByDevice.entries()) {
+    if (!readings.length) continue;
+    const device = devices.get(deviceCode);
+    emitData('device.status', { deviceCode: device.DeviceCode, deviceId: device.DeviceId, status: 'online' });
+  }
 
   return {
     device: devices.values().next().value || { DeviceCode: defaultDeviceCode || 'unknown' },
     devicesCount: devices.size,
     savedCount: saved.length,
-    duplicateSkipped: data.readings.length - saved.length,
+    rejectedCount: rejected.length,
+    rejected,
+    duplicateSkipped,
     readings: saved,
     alerts: alertEvents,
   };

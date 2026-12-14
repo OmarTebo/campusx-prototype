@@ -35,8 +35,71 @@ jobs:
           docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
           docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
 
-  docker-publish:
+  stack-integration:
     needs: backend-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare environment
+        run: cp .env.example .env
+
+      - name: Boot SQL init + backend from source
+        run: docker compose -f docker-compose.yml up -d --build backend
+
+      - name: Assert mssql-init exit 0 and backend health
+        run: |
+          set -euo pipefail
+          init_id=$(docker compose -f docker-compose.yml ps -aq mssql-init)
+          test -n "$init_id"
+          docker compose -f docker-compose.yml logs --no-color mssql-init
+          test "$(docker inspect -f '{{.State.Status}}' "$init_id")" = "exited"
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$init_id")" = "0"
+          healthy=false
+          for attempt in $(seq 1 30); do
+            if docker compose -f docker-compose.yml exec -T backend node -e '
+              const http = require("http");
+              const req = http.get("http://127.0.0.1:3000/api/v1/health", (res) => {
+                let body = "";
+                res.setEncoding("utf8");
+                res.on("data", (chunk) => { body += chunk; });
+                res.on("end", () => {
+                  if (res.statusCode !== 200) {
+                    console.error("HTTP", res.statusCode, body);
+                    process.exit(1);
+                  }
+                  const health = JSON.parse(body);
+                  console.log(JSON.stringify(health));
+                  if (health.status !== "ok" || health.database !== "connected" || health.mqtt !== "connected") {
+                    process.exit(1);
+                  }
+                });
+              });
+              req.on("error", (error) => { console.error(error); process.exit(1); });
+              req.setTimeout(15000, () => { console.error("health check timed out"); req.destroy(); process.exit(1); });
+            '; then
+              healthy=true
+              break
+            fi
+            echo "Health probe attempt $attempt failed; retrying in 2s..."
+            sleep 2
+          done
+          test "$healthy" = "true"
+
+      - name: Dump compose state on failure
+        if: failure()
+        run: |
+          docker compose -f docker-compose.yml ps -a
+          docker compose -f docker-compose.yml logs --no-color --tail=200
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker-compose.yml down -v
+
+  docker-publish:
+    needs: [backend-check, stack-integration]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:

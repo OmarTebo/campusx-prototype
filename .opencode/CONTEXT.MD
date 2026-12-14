@@ -1,6 +1,6 @@
 # CONTEXT.MD — Anti-Hallucination Reference (do not compact away)
 
-**Updated:** 2026-12-13  
+**Updated:** 2026-12-14
 **Entry Docs:** Root `README.md` (human/teammate onboarding) | Root `AGENTS.md` (cross-agent guardrails)  
 **Master Plan:** `.opencode/MASTER_PLAN.md` | **Progress Tracker:** `.opencode/MASTER_TODO.md` | **Archive:** `.opencode/archive/` (obsolete history only)
 
@@ -11,7 +11,7 @@
 - **Database:** Containerized `mssql` (`mcr.microsoft.com/mssql/server:2022-latest`) in `docker-compose.yml`. Encoding fix (Phase 0.2) completed.
 - **Bandwidth Rule:** Minimize internet downloads! Do NOT run full `docker compose up --build`, do NOT build/pull `cv-headcounter` locally, do NOT trigger unpinned `pip install`, and do NOT download PlatformIO in shell (`pio` is optional and preinstalled for firmware work only).
 - **GitHub & Public Container Registry (verified 2026-12-13):**
-  - Root repo (`D:\school\GRAD_PROJECT\campusx_prototype`) is on branch **`main`** with `origin = https://github.com/OmarTebo/campusx-prototype.git` (**PUBLIC** GitHub repository).
+  - This repository clone (the absolute root path is machine-specific; the author's checkout used `D:\school\GRAD_PROJECT\campusx_prototype` as an example) is on branch **`main`** with `origin = https://github.com/OmarTebo/campusx-prototype.git` (**PUBLIC** GitHub repository).
   - All 4 GHCR container packages are **PUBLIC** (pullable without login):
     - `ghcr.io/omartebo/campusx-frontend:latest`
     - `ghcr.io/omartebo/campusx-backend:latest`
@@ -66,3 +66,16 @@
 - Do NOT assume `mcr.microsoft.com/mssql/server:2022-latest` auto-runs `/docker-entrypoint-initdb.d/*.sql` — it does not. Use an init container (`mssql-init`) reusing the same `mssql/server:2022-latest` image.
 - Do NOT assume mDNS (`.local`) resolves inside Docker containers on Windows — use `extra_hosts` or direct LAN IP for `espcam`.
 - Do NOT assume `CampusX_Backend_v2/src/routes/api.js` lacks provisioning routes — read before editing.
+
+## FRESH-CLONE VERIFICATION (2026-12-14, fresh clone used for this audit; absolute path is machine-specific)
+**Fresh-pull hardening ledger:** `.opencode/FRESH_PULL_TODO.md` — read this before changing `docker-compose.yml`, `README.md`, or `.github/workflows/ci.yml`. It records P0/P1/P2 tasks, verified facts, and evidence. Keep it and this file synchronized after every milestone.
+- `docker-compose.yml` now uses `sqlcmd -S 127.0.0.1` in the `mssql` healthcheck (was `localhost`; inside the container `localhost`/`::1` timed out, blocking `mssql-init` via `service_healthy`).
+- `mssql-init` `sqlcmd` invocations now pass `-I` (QUOTED_IDENTIFIER ON); without it `03-dashboard-accounts.sql` fails on the filtered unique index `UX_DashboardAccounts_Email`.
+- Auth origin check compares `Origin` to `PUBLIC_ORIGIN` or `req.protocol://Host`; through nginx `Host` drops default `:80`, so register/login requests from `http://localhost:80` must send `Origin: http://localhost` (browsers do this automatically; explicit `:80` in curl returns `403 INVALID_ORIGIN`).
+- First registered dashboard account is promoted to `admin` **immediately**: `registerHandler` calls the idempotent `ensureAdminAccount()` after insert, and startup also calls it. `DASHBOARD_ADMIN_USERNAME`/`DASHBOARD_ADMIN_EMAIL` still select the admin when configured. Verified in an isolated probe DB with zero accounts: registration returned `role:"admin"` and SQL stored `admin`.
+- Telemetry typing: `motion` and `fan_state` are boolean metrics (send JSON `true`/`false`, not `0`/`1`); `-127` temperature sentinel and unregistered metrics are skipped per-reading.
+- Host ports are parameterized in `docker-compose.yml` / `docker-compose.dev.yml` (`FRONTEND_PORT`, `MSSQL_PORT`, `MQTT_PORT`, `CV_PORT`, `BACKEND_PORT`); defaults preserve `80/1433/1883/5000/3000`.
+- CI now has a `stack-integration` job that boots `mqtt` + `mssql` + `mssql-init` + source-built `backend`, asserts `mssql-init` exit `0`, and probes `/api/v1/health` with retries. Use `scripts/verify-stack.ps1` for the equivalent local check.
+- The live containers in this audit were started from GHCR `latest`; the source fixes in `dashboardAuth.js` and `contract.js` were copied into the running backend for verification. A container **recreate** from the current GHCR `latest` will revert those two until CI publishes a new image; the repository source remains authoritative.
+- Auth matrix (verified live): protected `/api/v1/*` accept the `campusx_session` cookie **or** `X-API-Key`; `/api/v1/stream` also accepts `?apiKey=`/`?api_key=` for `EventSource`; `GET /api/v1/commands` works with `X-API-Key`, but `POST /api/v1/commands` requires a signed-in user because the row stores `requestedBy`; `/auth/admin/*` requires an admin session. An earlier claim that SSE rejects API keys was a PowerShell `Start-Process -ArgumentList` quoting artifact — always test headers with `curl.exe` directly or fully quoted argument strings.
+- Verified end-to-end: 7 board3 metrics + `people_count` via MQTT → SQL/API/alerts; SSE events; CV `/ingest` → YOLO → `mqtt-bridge` → `people_count` → SQL/SSE; `fake-actuator.js` command round-trip `set_state` → `completed` + `Device_States.relay_state=on`; `scripts/smoke.js` 11/11 PASS.

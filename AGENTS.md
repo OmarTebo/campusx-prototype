@@ -43,7 +43,7 @@ These rules apply to **all** AI coding agents (OpenCode, Antigravity, Claude Cod
 ## 4. Firmware & PlatformIO Rule (`if pio exists`)
 - Firmware (`espcam-firmware/`, `CampusX-Firmware/`) is maintained by the firmware owner. **Do NOT edit firmware files** unless explicitly requested in the current task.
 - When firmware compilation is requested:
-  1. Check if `pio` is already installed (`Get-Command pio -ErrorAction SilentlyContinue`, `C:\Users\Om4ri\.platformio\penv\Scripts\pio.exe`, or `$env:USERPROFILE\.platformio\penv\Scripts\pio.exe`).
+  1. Check if `pio` is already installed (`Get-Command pio -ErrorAction SilentlyContinue`, or `$env:USERPROFILE\.platformio\penv\Scripts\pio.exe`).
   2. **If `pio` exists:** use the existing executable directly (`pio run -e <env>`).
   3. **If `pio` does NOT exist:** **DO NOT** install or download PlatformIO (`pip install platformio` and installer scripts are forbidden). Skip firmware compilation and report clearly to the user.
 - **Never** flash hardware (`-t upload`) or launch blocking interactive `pio device monitor` unless explicitly authorized in the user's prompt.

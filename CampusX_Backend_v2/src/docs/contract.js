@@ -25,7 +25,7 @@ const contract = {
     apiKey: env.apiKey
       ? 'Non-health /api/v1 routes accept either the campusx_session cookie or a valid X-API-Key header'
       : 'Optional X-API-Key (not configured); a dashboard session is then required',
-    sse: 'Dashboard cookie required; X-API-Key header or ?apiKey= only for /api/v1/stream',
+    sse: 'Session cookie or X-API-Key; EventSource clients may use ?apiKey= (or ?api_key=) only on /api/v1/stream instead of a header',
     publicRoutes: 'Declared once in src/policy/accessPolicy.js: GET /api/v1/health, /docs, /docs/contract.json and the public /auth verbs',
   },
   security: {
@@ -199,7 +199,7 @@ const contract = {
     { method: 'GET', path: `${API}/alerts/:id`, auth: 'session', note: 'Single alert' },
     { method: 'POST', path: `${API}/alerts/:id/acknowledge`, auth: 'session', note: 'Alias for PATCH status=acknowledged' },
     { method: 'POST', path: `${API}/alerts/:id/resolve`, auth: 'session', note: 'Alias for PATCH status=resolved' },
-    { method: 'POST,GET', path: `${API}/commands`, auth: 'session', note: 'Publish command / paginated history; publish requires a declared write capability when the device type declares any' },
+    { method: 'POST,GET', path: `${API}/commands`, auth: 'session for POST (requestedBy); session or X-API-Key for GET', note: 'Publish command / paginated history; publish requires a declared write capability when the device type declares any' },
     { method: 'GET', path: `${API}/commands/:id`, auth: 'session', note: 'Command detail and current status' },
     { method: 'GET', path: `${API}/states`, auth: 'session', note: 'Actuator state history' },
     { method: 'GET', path: `${API}/states/latest`, auth: 'session', note: 'Latest confirmed state per device + StateCode' },

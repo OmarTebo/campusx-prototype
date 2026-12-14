@@ -5,7 +5,7 @@ services:
   mqtt:
     image: eclipse-mosquitto:2
     ports:
-      - "1883:1883"
+      - "${MQTT_PORT:-1883}:1883"
     volumes:
       - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
     restart: unless-stopped
@@ -20,11 +20,11 @@ services:
       - SA_PASSWORD=${SA_PASSWORD:-CampusX_Sql_SA_Pass2026!}
       - MSSQL_PID=Express
     ports:
-      - "1433:1433"
+      - "${MSSQL_PORT:-1433}:1433"
     volumes:
       - mssql-data:/var/opt/mssql
     healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$${SA_PASSWORD}\" -C -Q \"SELECT 1\""]
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S 127.0.0.1 -U sa -P \"$${SA_PASSWORD}\" -C -Q \"SELECT 1\""]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -53,14 +53,14 @@ services:
         HAS_SCHEMA=$$($$SQLCMD -S mssql -U sa -P "$$SA_PASSWORD" -C -h -1 -W -Q "SET NOCOUNT ON; SELECT CASE WHEN OBJECT_ID(N'CampusX.dbo.Rooms', N'U') IS NULL THEN 0 ELSE 1 END;" | tr -d '[:space:]')
         if [ "$$HAS_SCHEMA" = "0" ]; then
           echo "[mssql-init] Initializing CampusX schema..."
-          $$SQLCMD -b -S mssql -U sa -P "$$SA_PASSWORD" -C -i /sqlserver-init/01-create-database.sql
+          $$SQLCMD -b -I -S mssql -U sa -P "$$SA_PASSWORD" -C -i /sqlserver-init/01-create-database.sql
         else
           echo "[mssql-init] Schema already present; skipping 01-create-database.sql."
         fi
         for f in /sqlserver-init/0[2-9]-*.sql /sqlserver-init/[1-9][0-9]-*.sql; do
           [ -e "$$f" ] || continue
           echo "[mssql-init] Applying $$f..."
-          $$SQLCMD -b -S mssql -U sa -P "$$SA_PASSWORD" -C -i "$$f"
+          $$SQLCMD -b -I -S mssql -U sa -P "$$SA_PASSWORD" -C -i "$$f"
         done
         echo "[mssql-init] Database initialization complete."
     restart: "no"
@@ -113,7 +113,7 @@ services:
       context: ./headcount
       dockerfile: Dockerfile
     ports:
-      - "5000:5000"
+      - "${CV_PORT:-5000}:5000"
     environment:
       - CV_SOURCE=${CV_SOURCE:-0}
       - CV_WEB_HOST=0.0.0.0
@@ -159,7 +159,7 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     ports:
-      - "80:80"
+      - "${FRONTEND_PORT:-80}:80"
     depends_on:
       - backend
     restart: unless-stopped

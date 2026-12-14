@@ -536,6 +536,10 @@ async function registerHandler(req, res) {
   const account = accountsByUsername.get(username.toLowerCase()) || firstAccount();
   await pool.request().input('accountId', sql.Int, account.accountId)
     .query('UPDATE dbo.DashboardAccounts SET LastLoginAt = SYSUTCDATETIME() WHERE AccountId = @accountId');
+  // Promote the first account immediately. ensureAdminAccount() is idempotent:
+  // it returns early when an admin already exists, and honours explicit
+  // DASHBOARD_ADMIN_USERNAME / DASHBOARD_ADMIN_EMAIL when configured.
+  await ensureAdminAccount(pool);
   await loadAccounts(pool);
   const fresh = accountsById.get(account.accountId) || account;
   const expiresAt = setSessionCookie(res, fresh);

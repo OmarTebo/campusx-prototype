@@ -41,9 +41,9 @@
 - **Files:** `docker-compose.yml`
 - **Action:** committed directly on `main` (owner-authorized) instead of a PR branch; annotated tag added for identification.
 - **Verify:** `git ls-remote origin refs/heads/main refs/tags/fresh-pull-hardening-2026-12-14`; a teammate's fresh clone contains both compose fixes.
-- **Status (2026-12-14):** **published** on `main` under annotated tag `fresh-pull-hardening-2026-12-14`; broadcast with `git push origin main` plus the tag. Remote SHA and post-push fresh-clone verification recorded in the Evidence Log.
+- **Status (2026-12-14):** **published** on `main` as commit `0f4591a166f4422add92efe311721e26dd405b83` under annotated tag `fresh-pull-hardening-2026-12-14` (tag object `1897f4ea5f4dbcc1916216574021f23f6449fb65`, peeled to the commit). Remote refs verified; a fresh clone of the tag contains the fixes. See the Evidence Log.
 
-### [~] P0.4 Add a CI integration job that boots SQL + runs `mssql-init`
+### [x] P0.4 Add a CI integration job that boots SQL + runs `mssql-init`
 - **File:** `.github/workflows/ci.yml`
 - **Action:** added `stack-integration` (needs `backend-check`, 20-minute timeout) that:
   1. checks out and copies `.env.example` to `.env`,
@@ -52,12 +52,12 @@
   4. runs a Node HTTP probe inside the backend container (up to 30 attempts, 2 s apart) and asserts HTTP 200 with `status:ok`, `database:connected`, `mqtt:connected`,
   5. dumps compose state/logs on failure and always runs `docker compose ... down -v`.
 - **Why:** current CI only ran `npm ci`, `npm run check:syntax`, and `docker compose config --quiet`; it never executed SQL init, so P0.1/P0.2 passed CI.
-- **Status (2026-12-14):** workflow YAML parses (`python yaml.safe_load`); `docker compose -f docker-compose.yml config --quiet` exits 0; the exact Node health probe was executed inside the live backend container and passed; the live stack independently proved `mssql-init` exit 0. A full GitHub Actions run is pending a push (not performed without owner approval).
+- **Status (2026-12-14):** workflow YAML parses (`python yaml.safe_load`); `docker compose -f docker-compose.yml config --quiet` exits 0; the exact Node health probe was executed inside the live backend container and passed. **GitHub Actions run [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304) passed:** `backend-check` 16 s, `stack-integration` 1 m 7 s (`mssql-init` exit 0 + health probe), then all four `docker-publish` matrix jobs succeeded. The only annotations were Node.js 20 action-deprecation warnings.
 
 ### [~] P0.5 Make the CI job assert failure, not just run commands
 - **File:** `.github/workflows/ci.yml`
 - **Action:** explicit `docker inspect` assertions for `mssql-init` (`State.Status == exited`, `State.ExitCode == 0`) and a Node health probe that exits nonzero on non-200 or any of `status/database/mqtt` not healthy. Failures dump `docker compose ps -a` and logs.
-- **Status (2026-12-14):** assertions implemented and syntax-validated; the health probe was run inside the live container. The negative GitHub path (remove `-I` → job fails) has **not** been executed on GitHub. Local evidence that missing `-I` fails: `mssql-init` originally exited 1 on `Msg 1934`, and an ad-hoc `DELETE FROM dbo.DashboardAccounts` without `-I` failed the same way.
+- **Status (2026-12-14):** assertions implemented and syntax-validated; the health probe was run inside the live container. **Positive path passed on GitHub** in run [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304): `mssql-init` exit assertion and health probe both succeeded. The negative GitHub path (remove `-I` → job fails) has **not** been executed on GitHub; local evidence that missing `-I` fails: `mssql-init` originally exited 1 on `Msg 1934`, and an ad-hoc `DELETE FROM dbo.DashboardAccounts` without `-I` failed the same way.
 
 ---
 
@@ -194,7 +194,7 @@
 - **CV:** `CV_SOURCE=push` → `/json` empty until `POST /ingest` or ESP-CAM; webcam `CV_SOURCE=0` is unsupported on Windows Docker Desktop without WSL passthrough.
 - **SSE events observed:** `ready`, `telemetry`, `device.status`, `command`, `device.state`.
 - **Command flow verified:** `fake-actuator.js` + `POST /commands set_state=on` → `completed`, `Device_States.relay_state=on`.
-- **CI gap (fixed and pushed 2026-12-14):** original `ci.yml` ran only `npm ci`, `npm run check:syntax`, and compose `config --quiet`, so P0.1/P0.2 passed CI. `stack-integration` now also boots SQL/`mssql-init`/backend, asserts `mssql-init` exit `0`, and probes `/api/v1/health`; YAML parses and the health probe ran locally. The push to `main` triggers the GitHub Actions run; record its conclusion/URL here when observed.
+- **CI gap (fixed, pushed, and verified 2026-12-14):** original `ci.yml` ran only `npm ci`, `npm run check:syntax`, and compose `config --quiet`, so P0.1/P0.2 passed CI. `stack-integration` now boots SQL/`mssql-init`/backend, asserts `mssql-init` exit `0`, and probes `/api/v1/health`. GitHub Actions run [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304) passed all jobs, including the four-image publish.
 - **PowerShell trap:** `docker compose` stderr can produce a red `NativeCommandError` / exit `1` even when the operation succeeded.
 - **Official smoke (verified 2026-12-14):** `node scripts/smoke.js` inside backend → 11/11 PASS.
 
@@ -220,5 +220,8 @@
 | 2026-12-14 | `verify-stack.ps1` | live: 7 PASS exit 0; CV stopped: CV FAIL exit 1; restored: all PASS |
 | 2026-12-14 | Port override | `FRONTEND_PORT=8080` → `docker port` `8080`, health HTTP 200; restored `:80` health 200 |
 | 2026-12-14 | Demo injection recheck | compose-exec `fake-esp32.js` 4 scenarios exit 0; raw MQTT stdin publish persisted (`manual-readme-001`, id 26) |
-| 2026-12-14 | CI workflow | `python yaml.safe_load` OK; Node health probe inside backend OK; pushed to `main` 2026-12-14 under tag `fresh-pull-hardening-2026-12-14` (GitHub run to be recorded) |
+| 2026-12-14 | Publication | `main` → `0f4591a166f4422add92efe311721e26dd405b83`; annotated tag object `1897f4ea5f4dbcc1916216574021f23f6449fb65` peels to the commit; pushed atomically |
+| 2026-12-14 | Post-push fresh clone | clone of tag: `REVIEW.md`/`CLAUDE.md`/verifier/ledger present; `127.0.0.1` + both `-I` present; base/dev/prod `config --quiet` exit `0`; `.env` not tracked |
+| 2026-12-14 | GitHub Actions [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304) | **success**; `backend-check` 16 s; `stack-integration` 1 m 7 s; `docker-publish` 4/4; only Node 20 action-deprecation annotations |
+| 2026-12-14 | GHCR publish verification | `:0f4591a...` manifests exist for backend/frontend/cv-headcounter/mqtt-bridge; each `:latest` digest equals its `:<sha>` digest |
 | 2026-12-14 | Final checks after edits | host `node --check` OK; container `syntax-check.js` OK; `smoke.js` 11/11 PASS; `verify-stack.ps1` all PASS |

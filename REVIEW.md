@@ -4,6 +4,7 @@
 **Base commit:** `3dca3ca` (`fix(backend): normalize provisioning constraint errors and verify Stage 3.2`)
 **Branch:** `main` (published 2026-12-14; owner-authorized direct push)
 **Identification tag:** `fresh-pull-hardening-2026-12-14` (annotated; pushed to `origin`)
+**CI run:** [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304) — **success** (2026-12-14)
 **Purpose:** Give a reviewer one place to understand every change, why it exists, what was verified, and what remains unproven.
 **Companion ledger:** `.opencode/FRESH_PULL_TODO.md` (task IDs P0.x / P1.x / P2.x referenced below).
 
@@ -274,7 +275,7 @@ It reads `FRONTEND_PORT` and `CV_PORT` from `.env`, prints PASS/FAIL/WARN, and e
 
 ## 4. Verification Matrix
 
-Run on 2026-12-14 against the live Mode A stack, base commit `3dca3ca` plus these working-tree changes.
+Run on 2026-12-14 against the live Mode A stack, base commit `3dca3ca` plus these changes. Publication checks were added after the push.
 
 | Check | Command | Result |
 |---|---|---|
@@ -297,6 +298,10 @@ Run on 2026-12-14 against the live Mode A stack, base commit `3dca3ca` plus thes
 | CV pipeline | `POST /ingest` JPEG | YOLO 2.25 s → bridge `people_count=0` → SQL row #17 |
 | Command round-trip | `set_state=on` + `fake-actuator.js` | `completed`; `relay_state=on` |
 | Secret guard | `git check-ignore -v .env` | `.gitignore:47` |
+| Publication refs | `git ls-remote origin refs/heads/main refs/tags/fresh-pull-hardening-2026-12-14` | `main` `0f4591a`; peeled tag `0f4591a` |
+| Fresh clone of tag | `git clone --depth 1 --branch <tag>` + compose config | files present; base/dev/prod exit `0`; `.env` untracked |
+| GitHub Actions | run [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304) | **success**; backend-check 16 s; stack-integration 1 m 7 s; publish 4/4 |
+| GHCR image tags | `docker buildx imagetools inspect` for `:<sha>` and `:latest` | manifests exist; each `:latest` digest equals `:<sha>` digest |
 
 ---
 
@@ -306,11 +311,10 @@ The live stack was started from the published GHCR `latest` images, **before** t
 
 - `dashboardAuth.js` and `contract.js` were copied into the running backend and the backend was restarted.
 - Source remains authoritative.
-- Recreating the containers from the current GHCR `latest` will revert those two source fixes until CI publishes a new image.
-- Compose changes take effect immediately for new `up`/recreate operations; running containers keep their current config until recreated.
+- CI run 49383119304 then rebuilt and published all four images. `ghcr.io/omartebo/campusx-{backend,frontend,cv-headcounter,mqtt-bridge}:latest` and `:<full-sha>` now have matching digests, so a fresh `pull`/`up` receives the fixed images.
+- Existing containers keep the old image until recreated; the audit stack itself still uses the pre-fix image plus the hot-copied files.
+- Compose changes take effect immediately for new `up`/recreate operations.
 - The CV image was never rebuilt locally.
-
-A reviewer should not infer that GHCR `latest` already contains the fixes.
 
 ---
 
@@ -318,9 +322,9 @@ A reviewer should not infer that GHCR `latest` already contains the fixes.
 
 | Item | Status | Why it matters |
 |---|---|---|
-| GitHub Actions run of `stack-integration` | Triggered by the 2026-12-14 push; verify the Actions result | The YAML parses and the probe ran locally; the remote run is the final proof. |
-| Negative CI test (remove `-I` → job fails) | Not run on GitHub | Local evidence exists (`Msg 1934`), but the red-path assertion is unproven in Actions. |
-| Pinned `IMAGE_TAG=<sha>` pull | Config-rendered only | No published SHA was recorded; no real pinned pull was attempted. |
+| GitHub Actions run of `stack-integration` | **Passed** — run [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304), 2026-12-14 | `mssql-init` exit-0 assertion and health probe both succeeded. |
+| Negative CI test (remove `-I` → job fails) | Not run on GitHub | Local evidence exists (`Msg 1934`); the red-path assertion is unproven in Actions. |
+| Pinned `IMAGE_TAG=<sha>` pull | Manifest-verified, full layer pull not run | CI published `:<full-sha>` tags; `docker buildx imagetools inspect` confirms they exist and match `:latest`. |
 | P2.4 `scripts/bootstrap.ps1` | Not created | Optional convenience, not required for a working fresh pull. |
 | P2.5 separate troubleshooting doc | Not created | Content lives in README; splitting is optional. |
 | Windows PowerShell 7 matrix | Not rerun for every command | Commands were validated on Windows PowerShell 5.1; `curl.exe` behavior is the same. |
@@ -383,9 +387,11 @@ Suggested review order:
 Owner authorization received 2026-12-14: tag, push, docs included.
 
 - **Branch:** `main`
-- **Commit:** single hardening commit containing all code, CI, documentation, ledger, verifier, and this dossier
-- **Tag:** `fresh-pull-hardening-2026-12-14` (annotated)
+- **Commit:** `0f4591a166f4422add92efe311721e26dd405b83` — single hardening commit containing all code, CI, documentation, ledger, verifier, and this dossier
+- **Tag:** `fresh-pull-hardening-2026-12-14` (annotated; object `1897f4ea5f4dbcc1916216574021f23f6449fb65`, peeled to the commit)
 - **Remote:** `https://github.com/OmarTebo/campusx-prototype.git`
+- **CI run:** [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304) — **success**; `backend-check` 16 s, `stack-integration` 1 m 7 s, `docker-publish` 4/4.
+- **Published images:** `:latest` digests equal the `:0f4591a...` digests for `campusx-backend`, `campusx-frontend`, `campusx-cv-headcounter`, and `campusx-mqtt-bridge`.
 - **CI effect:** pushing `main` runs `backend-check`, `stack-integration`, and (because both pass) `docker-publish`, which rebuilds the four GHCR `:latest` images and adds `:${github.sha}` tags.
 
-The tag identifies the reviewed change set. Future documentation follow-ups (for example recording the Actions run URL) do not move the tag.
+The tag identifies the reviewed change set. A later documentation follow-up commit may move `main`, but it does not move the tag.

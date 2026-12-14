@@ -25,6 +25,7 @@ campusx-prototype/
 │   └── FRESH_PULL_TODO.md            # Anti-hallucination ledger for fresh-clone/teammate onboarding
 ├── scripts/verify-stack.ps1          # Fresh-pull health/verification script (Windows)
 ├── CLAUDE.md                         # Short pointer for agents that do not auto-load AGENTS.md
+├── REVIEW.md                         # Fresh-pull hardening change review dossier (evidence, risks, checklist)
 ├── AGENTS.md                         # Mandatory guardrails for AI coding agents
 └── README.md                         # This guide
 ```
@@ -281,7 +282,7 @@ The `mssql-data` named volume persists across `up`/`down`. `mssql-init` skips `0
 2. **Public Repo Secret Guard:** Never commit `.env`, `wifi_secrets.h`, `secrets.h`, personal Wi-Fi passwords, API keys, or token paths.
 3. On every PR and push to `main`, `backend-check` runs `npm ci`, `npm run check:syntax`, and validates both compose overlays. The `stack-integration` job then boots `mqtt` + `mssql` + `mssql-init` + a source-built `backend`, asserts `mssql-init` exited `0`, and calls `/api/v1/health` expecting `ok / database connected / mqtt connected`. This is the job that catches SQL-init and healthcheck breakage that a `config --quiet` check cannot see.
 4. On push to `main` only, after both jobs pass, `docker-publish` builds `linux/amd64` images with GHA layer caching and publishes `:latest` and `:${github.sha}` tags to public `ghcr.io/omartebo/campusx-*`. Pull requests do not publish.
-5. **Pin images for demos:** `docker-compose.prod.yml` defaults to `IMAGE_TAG=latest`. For a repeatable demo, set `IMAGE_TAG=<full-sha>` in `.env` before `pull`/`up` (CI publishes that tag on every `main` push).
+5. **Pin images for demos:** `docker-compose.prod.yml` defaults to `IMAGE_TAG=latest`. For a repeatable demo, set `IMAGE_TAG=<full-sha>` in `.env` before `pull`/`up` (CI publishes that tag on every `main` push). **Verified release (2026-12-14):** tag `fresh-pull-hardening-2026-12-14` → commit `0f4591a166f4422add92efe311721e26dd405b83`; GitHub Actions run [49383119304](https://github.com/OmarTebo/campusx-prototype/actions/runs/49383119304) passed `stack-integration` and published matching `:latest` digests for all four images. Use `IMAGE_TAG=0f4591a166f4422add92efe311721e26dd405b83` for that exact revision.
 6. **Forks:** GHCR packages default to **private** even when the repository is public. A fork's CI publishes under the fork owner; set `IMAGE_REGISTRY=ghcr.io/<owner>` and make the four packages public, or `docker login ghcr.io` with a token. Pulling Omar's public images requires no login.
 7. **Floating bases:** `mcr.microsoft.com/mssql/server:2022-latest` and `eclipse-mosquitto:2` are not pinned. A future base-image update can change `sqlcmd` or healthcheck behavior; pin verified digests/tags for a handoff.
 
